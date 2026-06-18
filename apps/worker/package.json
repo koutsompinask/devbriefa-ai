@@ -13,7 +13,8 @@
     "ioredis": "^5.6.1",
     "@devbrief/config": "workspace:*",
     "@devbrief/core": "workspace:*",
-    "@devbrief/db": "workspace:*"
+    "@devbrief/db": "workspace:*",
+    "@devbrief/sources": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

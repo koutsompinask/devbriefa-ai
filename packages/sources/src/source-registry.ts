@@ -158,4 +158,14 @@ export const SOURCES: SourceDefinition[] = [
     weight: 0.7,
     enabled: true,
   },
+  {
+    id: 'github-trending',
+    name: 'GitHub Trending',
+    type: 'scrape',
+    url: 'https://github.com/trending',
+    categories: ['open-source', 'developer-tools'],
+    trustLevel: 'medium',
+    weight: 0.55,
+    enabled: true,
+  },
 ];

@@ -8,6 +8,7 @@
   "scripts": {
     "generate": "dotenv -e ../../.env -- prisma generate --schema=./prisma/schema.prisma",
     "migrate": "dotenv -e ../../.env -- prisma migrate dev --name init --schema=./prisma/schema.prisma",
+    "seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
     "studio": "dotenv -e ../../.env -- prisma studio --schema=./prisma/schema.prisma",
     "typecheck": "tsc --noEmit"
   },
@@ -16,9 +17,11 @@
     "@devbrief/config": "workspace:*"
   },
   "devDependencies": {
+    "@devbrief/sources": "workspace:*",
     "@types/node": "^22.0.0",
     "dotenv-cli": "^7.4.4",
     "prisma": "^5.22.0",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.3"
   }
 }

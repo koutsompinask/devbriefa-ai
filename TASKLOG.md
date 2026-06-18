@@ -3,6 +3,51 @@
 Status legend: `doing` · `done` · `blocked`. Newest first. Convert relative dates to absolute.
 
 ## 2026-06-18
+- **done** — Phase 2 dashboard follow-up: removed polling from runs/run-items, added server-backed
+  pagination and manual refresh controls. Plan: `plans/phase-2-dashboard-pagination-refresh.md`.
+  Verification: `pnpm --filter @devbrief/api-server run typecheck`,
+  `pnpm --filter @devbrief/web-dashboard run typecheck`,
+  `pnpm --filter @devbrief/web-dashboard run build`.
+- **done** — Phase 2 (Source collection): all acceptance criteria passed.
+  Planned by Opus (`plans/phase-2-source-collection.md`), implemented by a Sonnet subagent,
+  reviewed + re-verified + bug-fixed by Opus.
+  - **Built:** real ingestion in `@devbrief/sources` — `rss.adapter` (rss-parser), `hackernews.adapter`
+    (HN API, top 60, concurrency 8), `github-trending.adapter` (cheerio scrape, best-effort);
+    `http.ts` (AbortSignal.timeout + UA + 1 retry), `normalize.ts` (URL normalization + sha256
+    content hash), `concurrency.ts` (bounded pool), `collect.ts` (adapter resolution, 7-day window,
+    in-batch dedup). Added `github-trending` to the registry (16 sources total).
+  - **Schema:** migration `20260618120000_phase2_source_collection` — added
+    `raw_source_item.collected_in_run_id` (+FK +index), `@@unique([source_id, content_hash])`
+    (the dedup key), `workflow_run.collected_items` back-relation. Tables were empty → safe.
+  - **Seed:** `packages/db/prisma/seed.ts` upserts the registry into `source` using the slug as PK
+    (idempotent); `pnpm db:seed` → 16 rows. `@devbrief/sources`+`tsx` added to db devDeps.
+  - **Worker:** refactored the step loop to a `STEP_HANDLERS` map; `COLLECTING` now reads enabled
+    sources from DB, collects, bulk-inserts via `createMany({ skipDuplicates: true })` stamped with
+    the run id, and writes a per-source `output_json` summary. Other 6 steps stay placeholders.
+    `@devbrief/sources` added to worker deps.
+  - **API:** `GET /api/sources`, `GET /api/runs/:id/items` (joins source name), `GET /api/items?limit=`.
+  - **Dashboard:** `/sources` page + nav link; run-detail "Collected Items" panel with the COLLECTING
+    summary header.
+  - **Opus review caught & fixed 1 real bug:** the RSS adapter did `(item.dcCreator ?? item.creator
+    ?? '').trim()`, which threw `.trim is not a function` for feeds (e.g. Google AI / blog.google)
+    that emit `dc:creator` as an **array/object**. Replaced with a `pickString()` coercion that
+    handles string | array | `{ _, name }` object forms. After the fix `google-ai-blog` collects.
+  - **Verification (live, browserless, real network):** `pnpm install` ok; migration applied
+    (`\d raw_source_item` shows the new column + `(source_id, content_hash)` UNIQUE); `db:seed`=16;
+    `pnpm -r typecheck` clean (7/7). Smoke: POST → run drove to `READY_FOR_REVIEW` with 7 SUCCEEDED
+    steps; **run 1 inserted 471 items** from 12/16 sources (totals fetched=1604, inserted=471).
+    **Dedup proof — run 2 inserted only 3** (471→474 total), and those 3 were all `google-ai-blog`
+    (which failed in run 1, now fixed); the 12 previously-succeeding sources inserted 0.
+    `GET /api/sources`=16, `GET /api/runs/:id/items`=471 (with source names), `/api/items?limit=5`=5.
+    Dashboard build succeeded (`/sources`, `/runs/[id]` routes present).
+  - **Expected/acceptable failures:** 3 stale feed URLs — `anthropic-news` (404),
+    `meta-ai-blog` (404), `microsoft-ai-blog` (410). Per-source failures don't fail the run; they're
+    recorded in `output_json.perSource`. Follow-up: refresh those 3 feed URLs (registry edit only).
+  - **Note:** `output_json.totals.skipped` = fetched − inserted, so it mixes window-filtered items
+    with true DB-duplicate skips (per-source `skipped` is DB-dupes only). Cosmetic; the run-2 count
+    is the authoritative dedup proof. The `db:migrate` script still hardcodes `--name init`, so
+    future migrations must use the explicit `prisma migrate dev --name <x>` form (documented in the
+    Phase 2 plan); consider generalizing it.
 - **done** — Opus review of the Phase 1 scaffold + independent re-verification. Caught & fixed 3 issues:
   1. BullMQ Redis connection used `{ url: REDIS_URL }`, which ioredis **silently ignores**
      (falls back to localhost:6379) — rewrote api-server + worker to

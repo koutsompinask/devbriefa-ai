@@ -13,6 +13,7 @@ interface WorkflowStep {
   finished_at: string | null;
   attempts: number;
   error_message: string | null;
+  output_json: Record<string, unknown> | null;
 }
 
 interface WorkflowRun {
@@ -25,6 +26,35 @@ interface WorkflowRun {
   error_message: string | null;
   created_at: string;
   steps: WorkflowStep[];
+}
+
+interface CollectedItem {
+  id: string;
+  title: string;
+  url: string;
+  published_at: string | null;
+  source: { id: string; name: string } | null;
+}
+
+interface CollectingTotals {
+  sources: number;
+  ok: number;
+  failed: number;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+}
+
+interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+interface PaginatedResponse<T> {
+  data: T[];
+  pagination: PaginationMeta;
 }
 
 const TERMINAL_STATES = new Set([
@@ -48,8 +78,20 @@ export default function RunDetailPage() {
   const id = params['id'] as string;
 
   const [run, setRun] = useState<WorkflowRun | null>(null);
+  const [items, setItems] = useState<CollectedItem[]>([]);
+  const [itemPagination, setItemPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: 25,
+    total: 0,
+    totalPages: 1,
+  });
   const [loading, setLoading] = useState(true);
+  const [itemsLoading, setItemsLoading] = useState(true);
+  const [runRefreshing, setRunRefreshing] = useState(false);
+  const [itemsRefreshing, setItemsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isTerminal = run ? TERMINAL_STATES.has(run.status) : false;
 
   const fetchRun = useCallback(async () => {
     try {
@@ -62,17 +104,54 @@ export default function RunDetailPage() {
       setError(err instanceof Error ? err.message : 'Failed to fetch run');
     } finally {
       setLoading(false);
+      setRunRefreshing(false);
     }
   }, [id]);
 
+  const fetchItems = useCallback(async (page = itemPagination.page) => {
+    try {
+      const query = new URLSearchParams({
+        page: String(page),
+        pageSize: String(itemPagination.pageSize),
+      });
+      const res = await fetch(`${API_BASE}/api/runs/${id}/items?${query.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as PaginatedResponse<CollectedItem>;
+      setItems(data.data);
+      setItemPagination(data.pagination);
+    } catch {
+      // ignore item fetch errors
+    } finally {
+      setItemsLoading(false);
+      setItemsRefreshing(false);
+    }
+  }, [id, itemPagination.page, itemPagination.pageSize]);
+
   useEffect(() => {
     void fetchRun();
-    const interval = setInterval(() => {
-      if (run && TERMINAL_STATES.has(run.status)) return;
-      void fetchRun();
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [fetchRun, run]);
+  }, [fetchRun]);
+
+  useEffect(() => {
+    void fetchItems();
+  }, [fetchItems]);
+
+  function refreshRun() {
+    setRunRefreshing(true);
+    void fetchRun();
+  }
+
+  function refreshItems() {
+    setItemsRefreshing(true);
+    void fetchItems();
+  }
+
+  function goToItemsPage(page: number) {
+    setItemsLoading(true);
+    setItemPagination((current) => ({ ...current, page }));
+  }
+
+  const collectingStep = run?.steps.find((s) => s.step_name === 'COLLECTING');
+  const collectingTotals = collectingStep?.output_json?.['totals'] as CollectingTotals | undefined;
 
   if (loading) {
     return (
@@ -103,16 +182,25 @@ export default function RunDetailPage() {
       <div className="card mb-4">
         <div className="card-header d-flex justify-content-between align-items-center">
           <h2 className="h5 mb-0">Run Detail</h2>
-          <span className={`badge bg-${statusBadgeClass(run.status)} fs-6`}>
-            {run.status}
-            {!TERMINAL_STATES.has(run.status) && (
-              <span
-                className="spinner-border spinner-border-sm ms-2"
-                role="status"
-                aria-hidden="true"
-              />
-            )}
-          </span>
+          <div className="d-flex align-items-center gap-2">
+            <button
+              className="btn btn-sm btn-outline-secondary"
+              onClick={refreshRun}
+              disabled={runRefreshing || loading}
+            >
+              {runRefreshing ? 'Refreshing...' : 'Refresh'}
+            </button>
+            <span className={`badge bg-${statusBadgeClass(run.status)} fs-6`}>
+              {run.status}
+              {!isTerminal && (
+                <span
+                  className="spinner-border spinner-border-sm ms-2"
+                  role="status"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          </div>
         </div>
         <div className="card-body">
           <dl className="row mb-0">
@@ -147,7 +235,7 @@ export default function RunDetailPage() {
       {run.steps.length === 0 ? (
         <div className="alert alert-secondary">No steps yet — worker may be starting...</div>
       ) : (
-        <div className="table-responsive">
+        <div className="table-responsive mb-4">
           <table className="table">
             <thead className="table-dark">
               <tr>
@@ -182,6 +270,99 @@ export default function RunDetailPage() {
           </table>
         </div>
       )}
+
+      {/* Collected items panel */}
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <h3 className="h5 mb-0">Collected Items</h3>
+          <div className="d-flex align-items-center gap-2">
+            {collectingTotals && (
+              <span className="text-muted small">
+                {collectingTotals.inserted} items inserted from {collectingTotals.ok}/{collectingTotals.sources} sources
+                {collectingTotals.failed > 0 && (
+                  <span className="text-warning ms-2">({collectingTotals.failed} failed)</span>
+                )}
+              </span>
+            )}
+            <button
+              className="btn btn-sm btn-outline-secondary"
+              onClick={refreshItems}
+              disabled={itemsRefreshing || itemsLoading}
+            >
+              {itemsRefreshing ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+        <div className="card-body p-0">
+          {items.length === 0 ? (
+            <div className="p-3 text-muted">
+              {itemsLoading
+                ? 'Loading items...'
+                : isTerminal
+                ? 'No items collected for this run.'
+                : 'Collecting items...'}
+            </div>
+          ) : (
+            <div>
+              <div className="table-responsive">
+                <table className="table table-sm mb-0">
+                  <thead className="table-light">
+                    <tr>
+                      <th>Title</th>
+                      <th>Source</th>
+                      <th>Published</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-truncate d-inline-block"
+                            style={{ maxWidth: '500px' }}
+                          >
+                            {item.title}
+                          </a>
+                        </td>
+                        <td className="small text-muted">{item.source?.name ?? '—'}</td>
+                        <td className="small text-muted">
+                          {item.published_at
+                            ? new Date(item.published_at).toLocaleDateString()
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="d-flex justify-content-between align-items-center p-3 border-top">
+                <span className="text-muted small">
+                  Page {itemPagination.page} of {itemPagination.totalPages} ({itemPagination.total} items)
+                </span>
+                <div className="btn-group" role="group" aria-label="Collected items pagination">
+                  <button
+                    className="btn btn-outline-secondary btn-sm"
+                    onClick={() => goToItemsPage(itemPagination.page - 1)}
+                    disabled={itemPagination.page <= 1 || itemsLoading}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="btn btn-outline-secondary btn-sm"
+                    onClick={() => goToItemsPage(itemPagination.page + 1)}
+                    disabled={itemPagination.page >= itemPagination.totalPages || itemsLoading}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

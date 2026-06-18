@@ -9,6 +9,7 @@
     "db:generate": "pnpm --filter @devbrief/db run generate",
     "db:migrate": "pnpm --filter @devbrief/db run migrate",
     "db:studio": "pnpm --filter @devbrief/db run studio",
+    "db:seed": "pnpm --filter @devbrief/db run seed",
     "typecheck": "pnpm -r run typecheck"
   },
   "devDependencies": {

@@ -13,8 +13,9 @@ if (process.env['NODE_ENV'] !== 'production') {
   globalForPrisma.prisma = prisma;
 }
 
-// Re-export Prisma-generated enums and types
+// Re-export Prisma-generated enums, types, and namespace
 export {
+  Prisma,
   WorkflowRunState,
   StepStatus,
   VerificationStatus,

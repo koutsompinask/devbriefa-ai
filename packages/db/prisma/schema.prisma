@@ -89,11 +89,15 @@ model raw_source_item {
   raw_html     String?
   metadata_json Json?
   content_hash String
+  collected_in_run_id String?
 
-  source source @relation(fields: [source_id], references: [id])
+  source           source        @relation(fields: [source_id], references: [id])
+  collected_in_run workflow_run? @relation(fields: [collected_in_run_id], references: [id])
 
+  @@unique([source_id, content_hash])
   @@index([source_id])
   @@index([content_hash])
+  @@index([collected_in_run_id])
 }
 
 model news_item {
@@ -184,7 +188,8 @@ model workflow_run {
   created_at    DateTime         @default(now())
   updated_at    DateTime         @updatedAt
 
-  steps workflow_step[]
+  steps           workflow_step[]
+  collected_items raw_source_item[]
 }
 
 model workflow_step {

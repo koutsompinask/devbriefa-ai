@@ -19,20 +19,60 @@ await app.register(cors, {
 const connection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const weeklyBriefQueue = new Queue('weekly-brief', { connection });
 
+interface PaginationQuery {
+  page?: string;
+  pageSize?: string;
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function getPagination(query: PaginationQuery, defaultPageSize: number, maxPageSize: number) {
+  const page = parsePositiveInt(query.page, 1);
+  const requestedPageSize = parsePositiveInt(query.pageSize, defaultPageSize);
+  const pageSize = Math.min(requestedPageSize, maxPageSize);
+
+  return {
+    page,
+    pageSize,
+    skip: (page - 1) * pageSize,
+  };
+}
+
+function paginationMeta(total: number, page: number, pageSize: number) {
+  return {
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
 // ── Routes ────────────────────────────────────────────────────────────────────
 
 app.get('/health', async () => ({ ok: true }));
 
-// GET /api/runs — recent runs with step counts
-app.get('/api/runs', async (_req, reply) => {
-  const runs = await prisma.workflow_run.findMany({
-    orderBy: { created_at: 'desc' },
-    take: 50,
-    include: {
-      _count: { select: { steps: true } },
-    },
+// GET /api/runs — paginated runs with step counts
+app.get<{ Querystring: PaginationQuery }>('/api/runs', async (req, reply) => {
+  const { page, pageSize, skip } = getPagination(req.query, 20, 100);
+  const [total, runs] = await prisma.$transaction([
+    prisma.workflow_run.count(),
+    prisma.workflow_run.findMany({
+      orderBy: { created_at: 'desc' },
+      skip,
+      take: pageSize,
+      include: {
+        _count: { select: { steps: true } },
+      },
+    }),
+  ]);
+
+  return reply.send({
+    data: runs,
+    pagination: paginationMeta(total, page, pageSize),
   });
-  return reply.send(runs);
 });
 
 // GET /api/runs/:id — run + its steps
@@ -59,6 +99,47 @@ app.post('/api/runs/weekly-brief', async (_req, reply) => {
   await weeklyBriefQueue.add('run', { runId: run.id });
 
   return reply.status(201).send(run);
+});
+
+// GET /api/runs/:id/items — paginated collected items for a run
+app.get<{ Params: { id: string }; Querystring: PaginationQuery }>(
+  '/api/runs/:id/items',
+  async (req, reply) => {
+    const { page, pageSize, skip } = getPagination(req.query, 25, 100);
+    const where = { collected_in_run_id: req.params.id };
+    const [total, items] = await prisma.$transaction([
+      prisma.raw_source_item.count({ where }),
+      prisma.raw_source_item.findMany({
+        where,
+        include: { source: { select: { id: true, name: true } } },
+        orderBy: [{ published_at: 'desc' }, { fetched_at: 'desc' }],
+        skip,
+        take: pageSize,
+      }),
+    ]);
+
+    return reply.send({
+      data: items,
+      pagination: paginationMeta(total, page, pageSize),
+    });
+  },
+);
+
+// GET /api/sources — list all sources
+app.get('/api/sources', async (_req, reply) => {
+  const sources = await prisma.source.findMany({ orderBy: { name: 'asc' } });
+  return reply.send(sources);
+});
+
+// GET /api/items — recent items across all runs
+app.get<{ Querystring: { limit?: string } }>('/api/items', async (req, reply) => {
+  const limit = Math.min(Number(req.query.limit ?? 100), 500);
+  const items = await prisma.raw_source_item.findMany({
+    include: { source: { select: { id: true, name: true } } },
+    orderBy: { fetched_at: 'desc' },
+    take: limit,
+  });
+  return reply.send(items);
 });
 
 // POST /api/runs/:id/cancel — stub

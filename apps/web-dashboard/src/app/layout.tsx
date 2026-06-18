@@ -18,6 +18,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <a className="nav-link text-light" href="/runs">
               Runs
             </a>
+            <a className="nav-link text-light" href="/sources">
+              Sources
+            </a>
           </div>
         </nav>
         <main className="container py-4">{children}</main>
