@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "paths": {
+      "@devbrief/config": ["../../packages/config/src/index.ts"],
+      "@devbrief/core": ["../../packages/core/src/index.ts"],
+      "@devbrief/db": ["../../packages/db/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,241 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum WorkflowRunState {
+  CREATED
+  COLLECTING
+  DEDUPLICATING
+  RANKING
+  VERIFYING
+  WRITING
+  REVIEWING
+  RENDERING
+  READY_FOR_REVIEW
+  WAITING_FOR_APPROVAL
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  CANCELLED
+}
+
+enum StepStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+  WAITING_FOR_APPROVAL
+  APPROVED
+  PUBLISHED
+}
+
+enum VerificationStatus {
+  OFFICIAL_CONFIRMED
+  MULTI_SOURCE_CONFIRMED
+  COMMUNITY_SIGNAL_ONLY
+  RUMOR
+  OPINION
+  RESEARCH_PREPRINT
+  UNKNOWN
+}
+
+enum ContentStatus {
+  DRAFT_GENERATED
+  FACT_CHECKED
+  ASSETS_RENDERED
+  READY_FOR_REVIEW
+  APPROVED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model source {
+  id         String   @id @default(cuid())
+  name       String
+  type       String
+  url        String
+  categories Json
+  trust_level String
+  weight     Float
+  enabled    Boolean  @default(true)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  raw_source_items raw_source_item[]
+}
+
+model raw_source_item {
+  id           String   @id @default(cuid())
+  source_id    String
+  external_id  String?
+  title        String
+  url          String
+  author       String?
+  published_at DateTime?
+  fetched_at   DateTime @default(now())
+  raw_text     String?
+  raw_html     String?
+  metadata_json Json?
+  content_hash String
+
+  source source @relation(fields: [source_id], references: [id])
+
+  @@index([source_id])
+  @@index([content_hash])
+}
+
+model news_item {
+  id                       String             @id @default(cuid())
+  canonical_title          String
+  canonical_url            String
+  summary                  String?
+  category                 String?
+  source_trust_score       Float?
+  importance_score         Float?
+  developer_relevance_score Float?
+  public_interest_score    Float?
+  novelty_score            Float?
+  confidence_score         Float?
+  content_potential_score  Float?
+  verification_status      VerificationStatus @default(UNKNOWN)
+  status                   ContentStatus      @default(DRAFT_GENERATED)
+  created_at               DateTime           @default(now())
+  updated_at               DateTime           @updatedAt
+
+  brief_stories brief_story[]
+}
+
+model weekly_brief {
+  id                    String        @id @default(cuid())
+  week_start            DateTime
+  week_end              DateTime
+  title                 String?
+  slug                  String?       @unique
+  status                ContentStatus @default(DRAFT_GENERATED)
+  summary               String?
+  instagram_caption     String?
+  astro_markdown_path   String?
+  newsletter_html_path  String?
+  approved_at           DateTime?
+  published_at          DateTime?
+  instagram_media_id    String?
+  created_at            DateTime      @default(now())
+  updated_at            DateTime      @updatedAt
+
+  brief_stories      brief_story[]
+  content_assets     content_asset[]
+  publishing_records publishing_record[]
+}
+
+model brief_story {
+  id               String   @id @default(cuid())
+  brief_id         String
+  news_item_id     String
+  position         Int
+  story_angle      String?
+  why_it_matters   String?
+  practical_takeaway String?
+  created_at       DateTime @default(now())
+
+  brief     weekly_brief @relation(fields: [brief_id], references: [id])
+  news_item news_item    @relation(fields: [news_item_id], references: [id])
+
+  @@index([brief_id])
+  @@index([news_item_id])
+}
+
+model content_asset {
+  id            String        @id @default(cuid())
+  brief_id      String
+  type          String
+  platform      String?
+  local_path    String?
+  public_url    String?
+  metadata_json Json?
+  status        ContentStatus @default(DRAFT_GENERATED)
+  created_at    DateTime      @default(now())
+  updated_at    DateTime      @updatedAt
+
+  brief weekly_brief @relation(fields: [brief_id], references: [id])
+
+  @@index([brief_id])
+}
+
+model workflow_run {
+  id            String           @id @default(cuid())
+  type          String
+  status        WorkflowRunState @default(CREATED)
+  current_step  String?
+  started_at    DateTime?
+  finished_at   DateTime?
+  error_message String?
+  created_at    DateTime         @default(now())
+  updated_at    DateTime         @updatedAt
+
+  steps workflow_step[]
+}
+
+model workflow_step {
+  id            String     @id @default(cuid())
+  run_id        String
+  step_name     String
+  status        StepStatus @default(PENDING)
+  started_at    DateTime?
+  finished_at   DateTime?
+  attempts      Int        @default(0)
+  input_json    Json?
+  output_json   Json?
+  error_message String?
+  created_at    DateTime   @default(now())
+  updated_at    DateTime   @updatedAt
+
+  run workflow_run @relation(fields: [run_id], references: [id])
+
+  @@index([run_id])
+}
+
+model llm_call {
+  id           String   @id @default(cuid())
+  provider     String
+  model        String
+  purpose      String?
+  input_tokens  Int?
+  output_tokens Int?
+  cost_estimate Float?
+  latency_ms   Int?
+  status       String
+  request_hash String?
+  created_at   DateTime @default(now())
+
+  @@index([request_hash])
+}
+
+model publishing_record {
+  id           String   @id @default(cuid())
+  brief_id     String
+  platform     String
+  status       String
+  external_id  String?
+  published_url String?
+  request_json Json?
+  response_json Json?
+  error_message String?
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  brief weekly_brief @relation(fields: [brief_id], references: [id])
+
+  @@index([brief_id])
+}

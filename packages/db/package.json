@@ -1,0 +1,24 @@
+{
+  "name": "@devbrief/db",
+  "version": "0.0.1",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "dotenv -e ../../.env -- prisma generate --schema=./prisma/schema.prisma",
+    "migrate": "dotenv -e ../../.env -- prisma migrate dev --name init --schema=./prisma/schema.prisma",
+    "studio": "dotenv -e ../../.env -- prisma studio --schema=./prisma/schema.prisma",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0",
+    "@devbrief/config": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "dotenv-cli": "^7.4.4",
+    "prisma": "^5.22.0",
+    "typescript": "^5.7.3"
+  }
+}

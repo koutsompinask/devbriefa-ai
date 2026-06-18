@@ -1,0 +1,187 @@
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { useParams } from 'next/navigation';
+
+const API_BASE = process.env['NEXT_PUBLIC_API_BASE_URL'] ?? 'http://localhost:3001';
+
+interface WorkflowStep {
+  id: string;
+  step_name: string;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  attempts: number;
+  error_message: string | null;
+}
+
+interface WorkflowRun {
+  id: string;
+  type: string;
+  status: string;
+  current_step: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  error_message: string | null;
+  created_at: string;
+  steps: WorkflowStep[];
+}
+
+const TERMINAL_STATES = new Set([
+  'READY_FOR_REVIEW',
+  'WAITING_FOR_APPROVAL',
+  'PUBLISHED',
+  'FAILED',
+  'CANCELLED',
+]);
+
+function statusBadgeClass(status: string): string {
+  if (status === 'SUCCEEDED' || status === 'READY_FOR_REVIEW') return 'success';
+  if (status === 'FAILED' || status === 'CANCELLED') return 'danger';
+  if (status === 'RUNNING' || status === 'COLLECTING') return 'primary';
+  if (status === 'PENDING') return 'secondary';
+  return 'info';
+}
+
+export default function RunDetailPage() {
+  const params = useParams();
+  const id = params['id'] as string;
+
+  const [run, setRun] = useState<WorkflowRun | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchRun = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/runs/${id}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as WorkflowRun;
+      setRun(data);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch run');
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void fetchRun();
+    const interval = setInterval(() => {
+      if (run && TERMINAL_STATES.has(run.status)) return;
+      void fetchRun();
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [fetchRun, run]);
+
+  if (loading) {
+    return (
+      <div className="text-center py-5">
+        <div className="spinner-border" role="status">
+          <span className="visually-hidden">Loading...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !run) {
+    return (
+      <div className="alert alert-danger">
+        {error ?? 'Run not found'}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="mb-4">
+        <a href="/runs" className="text-decoration-none text-muted">
+          ← Back to runs
+        </a>
+      </div>
+
+      <div className="card mb-4">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <h2 className="h5 mb-0">Run Detail</h2>
+          <span className={`badge bg-${statusBadgeClass(run.status)} fs-6`}>
+            {run.status}
+            {!TERMINAL_STATES.has(run.status) && (
+              <span
+                className="spinner-border spinner-border-sm ms-2"
+                role="status"
+                aria-hidden="true"
+              />
+            )}
+          </span>
+        </div>
+        <div className="card-body">
+          <dl className="row mb-0">
+            <dt className="col-sm-3">ID</dt>
+            <dd className="col-sm-9">
+              <code>{run.id}</code>
+            </dd>
+            <dt className="col-sm-3">Type</dt>
+            <dd className="col-sm-9">{run.type}</dd>
+            <dt className="col-sm-3">Current Step</dt>
+            <dd className="col-sm-9">{run.current_step ?? '—'}</dd>
+            <dt className="col-sm-3">Started</dt>
+            <dd className="col-sm-9">
+              {run.started_at ? new Date(run.started_at).toLocaleString() : '—'}
+            </dd>
+            <dt className="col-sm-3">Finished</dt>
+            <dd className="col-sm-9">
+              {run.finished_at ? new Date(run.finished_at).toLocaleString() : '—'}
+            </dd>
+            {run.error_message && (
+              <>
+                <dt className="col-sm-3 text-danger">Error</dt>
+                <dd className="col-sm-9 text-danger">{run.error_message}</dd>
+              </>
+            )}
+          </dl>
+        </div>
+      </div>
+
+      <h3 className="h5 mb-3">Steps ({run.steps.length})</h3>
+
+      {run.steps.length === 0 ? (
+        <div className="alert alert-secondary">No steps yet — worker may be starting...</div>
+      ) : (
+        <div className="table-responsive">
+          <table className="table">
+            <thead className="table-dark">
+              <tr>
+                <th>#</th>
+                <th>Step</th>
+                <th>Status</th>
+                <th>Started</th>
+                <th>Finished</th>
+                <th>Attempts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {run.steps.map((step, i) => (
+                <tr key={step.id}>
+                  <td>{i + 1}</td>
+                  <td>{step.step_name}</td>
+                  <td>
+                    <span className={`badge bg-${statusBadgeClass(step.status)}`}>
+                      {step.status}
+                    </span>
+                  </td>
+                  <td className="small text-muted">
+                    {step.started_at ? new Date(step.started_at).toLocaleString() : '—'}
+                  </td>
+                  <td className="small text-muted">
+                    {step.finished_at ? new Date(step.finished_at).toLocaleString() : '—'}
+                  </td>
+                  <td>{step.attempts}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,20 @@
+{
+  "name": "devbrief-ai",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel -r run dev",
+    "build": "pnpm -r run build",
+    "db:generate": "pnpm --filter @devbrief/db run generate",
+    "db:migrate": "pnpm --filter @devbrief/db run migrate",
+    "db:studio": "pnpm --filter @devbrief/db run studio",
+    "typecheck": "pnpm -r run typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "prisma": "^5.22.0"
+  }
+}
