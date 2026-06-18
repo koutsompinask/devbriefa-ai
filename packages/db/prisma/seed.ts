@@ -4,8 +4,9 @@ import { prisma } from '../src/index.js';
 async function main() {
   for (const s of SOURCES) {
     await prisma.source.upsert({
-      where: { id: s.id },
+      where: { slug: s.id },
       update: {
+        slug: s.id,
         name: s.name,
         type: s.type,
         url: s.url,
@@ -15,7 +16,7 @@ async function main() {
         enabled: s.enabled,
       },
       create: {
-        id: s.id,
+        slug: s.id,
         name: s.name,
         type: s.type,
         url: s.url,

@@ -7,5 +7,6 @@ dist/
 *.tsbuildinfo
 .DS_Store
 generated/
+generated-assets/
 prisma/generated/
 packages/db/src/generated/

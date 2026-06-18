@@ -62,7 +62,8 @@ enum ContentStatus {
 // ─── Models ──────────────────────────────────────────────────────────────────
 
 model source {
-  id         String   @id @default(cuid())
+  id          BigInt   @id @default(autoincrement())
+  slug        String   @unique
   name       String
   type       String
   url        String
@@ -77,19 +78,19 @@ model source {
 }
 
 model raw_source_item {
-  id           String   @id @default(cuid())
-  source_id    String
-  external_id  String?
-  title        String
-  url          String
-  author       String?
-  published_at DateTime?
-  fetched_at   DateTime @default(now())
-  raw_text     String?
-  raw_html     String?
-  metadata_json Json?
-  content_hash String
-  collected_in_run_id String?
+  id                  BigInt   @id @default(autoincrement())
+  source_id           BigInt
+  external_id         String?
+  title               String
+  url                 String
+  author              String?
+  published_at        DateTime?
+  fetched_at          DateTime @default(now())
+  raw_text            String?
+  raw_html            String?
+  metadata_json       Json?
+  content_hash        String
+  collected_in_run_id BigInt?
 
   source           source        @relation(fields: [source_id], references: [id])
   collected_in_run workflow_run? @relation(fields: [collected_in_run_id], references: [id])
@@ -102,7 +103,7 @@ model raw_source_item {
 }
 
 model news_item {
-  id                       String             @id @default(cuid())
+  id                       BigInt             @id @default(autoincrement())
   canonical_title          String
   canonical_url            String
   summary                  String?
@@ -130,9 +131,9 @@ model news_item {
 }
 
 model news_item_source {
-  id                 String   @id @default(cuid())
-  news_item_id       String
-  raw_source_item_id String
+  id                 BigInt   @id @default(autoincrement())
+  news_item_id       BigInt
+  raw_source_item_id BigInt
   created_at         DateTime @default(now())
 
   news_item       news_item       @relation(fields: [news_item_id], references: [id])
@@ -143,8 +144,8 @@ model news_item_source {
 }
 
 model weekly_brief {
-  id                    String        @id @default(cuid())
-  run_id                String?       @unique
+  id                    BigInt        @id @default(autoincrement())
+  run_id                BigInt?       @unique
   week_start            DateTime
   week_end              DateTime
   title                 String?
@@ -167,9 +168,9 @@ model weekly_brief {
 }
 
 model brief_story {
-  id               String   @id @default(cuid())
-  brief_id         String
-  news_item_id     String
+  id               BigInt   @id @default(autoincrement())
+  brief_id         BigInt
+  news_item_id     BigInt
   position         Int
   story_angle      String?
   why_it_matters   String?
@@ -184,8 +185,8 @@ model brief_story {
 }
 
 model content_asset {
-  id            String        @id @default(cuid())
-  brief_id      String
+  id            BigInt        @id @default(autoincrement())
+  brief_id      BigInt
   type          String
   platform      String?
   local_path    String?
@@ -201,7 +202,7 @@ model content_asset {
 }
 
 model workflow_run {
-  id            String           @id @default(cuid())
+  id            BigInt           @id @default(autoincrement())
   type          String
   status        WorkflowRunState @default(CREATED)
   current_step  String?
@@ -217,8 +218,8 @@ model workflow_run {
 }
 
 model workflow_step {
-  id            String     @id @default(cuid())
-  run_id        String
+  id            BigInt     @id @default(autoincrement())
+  run_id        BigInt
   step_name     String
   status        StepStatus @default(PENDING)
   started_at    DateTime?
@@ -236,7 +237,7 @@ model workflow_step {
 }
 
 model llm_call {
-  id           String   @id @default(cuid())
+  id           BigInt   @id @default(autoincrement())
   provider     String
   model        String
   purpose      String?
@@ -252,8 +253,8 @@ model llm_call {
 }
 
 model publishing_record {
-  id           String   @id @default(cuid())
-  brief_id     String
+  id           BigInt   @id @default(autoincrement())
+  brief_id     BigInt
   platform     String
   status       String
   external_id  String?

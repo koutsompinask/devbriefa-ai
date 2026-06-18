@@ -3,6 +3,40 @@
 Status legend: `doing` · `done` · `blocked`. Newest first. Convert relative dates to absolute.
 
 ## 2026-06-18
+- **done** — Refreshed the three stale source URLs in `packages/sources/src/source-registry.ts`.
+  Plan: `plans/2026-06-18-source-registry-feed-refresh.md`.
+  - **Updated:** `anthropic-news` → scrape `https://www.anthropic.com/news`;
+    `meta-ai-blog` → `https://www.meta.com/blog/rss/`; `microsoft-ai-blog` →
+    `https://news.microsoft.com/source/topics/ai/feed/`.
+  - **Verification:** `pnpm --filter @devbrief/sources run typecheck`.
+
+## 2026-06-18
+- **done** — Side task: converted all entity primary keys and foreign keys from text/CUIDs to
+  PostgreSQL bigint sequence-backed IDs.
+  Plan: `plans/subtask-bigint-ids.md`.
+  - **Schema/migrations:** updated `packages/db/prisma/schema.prisma` and all existing migration SQL so
+    fresh databases create `BIGSERIAL`/`BigInt @default(autoincrement())` IDs across all entities.
+    Added `source.slug` as the stable registry key because `source.id` is now database-generated.
+  - **App adaptation:** regenerated the Prisma client after clearing stale generated artifacts, updated
+    API bigint parsing/JSON serialization, updated worker Prisma-boundary ID handling, and switched
+    source seeding to upsert by `slug`.
+  - **Verification:** `prisma validate` passed; regenerated client now exposes bigint IDs; typecheck
+    passed for `@devbrief/db`, `@devbrief/api-server`, `@devbrief/worker`, and `@devbrief/web-dashboard`.
+- **done** — Phase 5 (Carousel rendering): implemented local HTML/CSS + Playwright PNG rendering,
+  persisted carousel image assets, and dashboard previews.
+  Plan: `plans/phase-5-carousel-rendering.md`.
+  - **Rendering package:** added `@devbrief/rendering` with slide validation/coercion, a deterministic
+    1080x1080 custom CSS carousel template, and a Playwright PNG renderer.
+  - **Worker:** `RENDERING` now reads the Phase 4 `instagram_slides` asset, writes PNGs under
+    `generated-assets/briefs/<brief>/carousel`, records one `instagram_slide_png` `content_asset` per
+    slide, updates draft slide assets to `ASSETS_RENDERED`, and leaves the run ready for review.
+  - **API/dashboard:** added a guarded local PNG preview endpoint for rendered content assets and a
+    dashboard rendered-carousel preview section above the text slide fallback.
+  - **Verification:** `pnpm install` updated the lockfile; `pnpm -r run typecheck` clean; dashboard build
+    succeeded; direct renderer smoke generated two PNGs in `/tmp/devbrief-render-smoke` and visual check
+    passed. Full workflow smoke could not complete in this mixed worktree: the first run hit the configured
+    Gemini quota, and the fallback run was blocked before rendering by concurrent Phase 6 BigInt ID changes
+    against the existing CUID database/runtime.
 - **done** — Phase 4 (Content generation): all acceptance criteria passed.
   Plan: `plans/phase-4-content-generation.md`.
   - **Core content:** added `@devbrief/core` content schemas and prompt builders for weekly brief drafts,

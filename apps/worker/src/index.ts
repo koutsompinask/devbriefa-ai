@@ -25,6 +25,8 @@ import type {
   WorkflowStepName,
 } from '@devbrief/core';
 import { createLlmProvider, runLoggedLlmCall } from '@devbrief/llm';
+import { coerceCarouselSlides, renderCarouselSlidesToPng } from '@devbrief/rendering';
+import type { CarouselSlideInput } from '@devbrief/rendering';
 import { collectAll } from '@devbrief/sources';
 import type { SourceDefinition, SourceType } from '@devbrief/sources';
 
@@ -32,6 +34,11 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const SCORE_CANDIDATE_LIMIT = 60;
 const SELECTED_STORY_COUNT = 5;
 const ASTRO_CONTENT_DIR = env.ASTRO_CONTENT_DIR ?? 'apps/astro-site/src/content/briefs';
+const GENERATED_ASSET_DIR = 'generated-assets';
+
+function toDbId(value: string | bigint): bigint {
+  return typeof value === 'bigint' ? value : BigInt(value);
+}
 
 // ─── Step handlers ────────────────────────────────────────────────────────────
 
@@ -42,6 +49,8 @@ type RawItemForScoring = Awaited<ReturnType<typeof loadRunNewsItems>>[number]['s
 async function runCollecting({ runId }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
   // 1. Load enabled sources from DB
   const dbSources = await prisma.source.findMany({ where: { enabled: true } });
+  const sourceIdBySlug = new Map(dbSources.map((row) => [row.slug, row.id] as const));
+  const dbRunId = toDbId(runId);
 
   if (dbSources.length === 0) {
     console.warn('[worker] COLLECTING: no enabled sources — run db:seed');
@@ -54,7 +63,7 @@ async function runCollecting({ runId }: { runId: string; stepId: string }): Prom
 
   // 2. Map DB rows → SourceDefinition
   const defs: SourceDefinition[] = dbSources.map((row) => ({
-    id: row.id,
+    id: row.slug,
     name: row.name,
     type: row.type as SourceType,
     url: row.url,
@@ -85,11 +94,25 @@ async function runCollecting({ runId }: { runId: string; stepId: string }): Prom
       continue;
     }
 
+    const dbSourceId = sourceIdBySlug.get(result.sourceId);
+    if (dbSourceId === undefined) {
+      perSource.push({
+        sourceId: result.sourceId,
+        ok: false,
+        fetched: result.fetchedCount,
+        inserted: 0,
+        skipped: result.items.length,
+        error: 'source slug was not found in the DB source table',
+        durationMs: result.durationMs,
+      });
+      continue;
+    }
+
     // Build row objects. metadata_json must use Prisma.JsonNull (not JS null) for a
     // nullable JSON field; Prisma's InputJsonValue type won't accept plain null.
     const rows = result.items.map((item) => ({
-      source_id: result.sourceId,
-      collected_in_run_id: runId,
+      source_id: dbSourceId,
+      collected_in_run_id: dbRunId,
       external_id: item.externalId ?? null,
       title: item.title,
       url: item.url,
@@ -147,8 +170,9 @@ async function runCollecting({ runId }: { runId: string; stepId: string }): Prom
 }
 
 async function runDeduplicating({ runId }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
+  const dbRunId = toDbId(runId);
   const rawItems = await prisma.raw_source_item.findMany({
-    where: { collected_in_run_id: runId },
+    where: { collected_in_run_id: dbRunId },
     include: { source: true },
     orderBy: [{ published_at: 'desc' }, { fetched_at: 'desc' }],
   });
@@ -235,7 +259,7 @@ async function runRanking({ runId }: { runId: string; stepId: string }): Promise
       provider: provider.provider,
       model: provider.models.reasoning,
       purpose: 'story_scoring',
-      request: { storyId: item.id, title: item.canonical_title },
+      request: { storyId: item.id.toString(), title: item.canonical_title },
       execute: () =>
         provider.generateJson({
           system: prompt.system,
@@ -264,7 +288,7 @@ async function runRanking({ runId }: { runId: string; stepId: string }): Promise
         final_score: finalScore,
       },
     });
-    scored.push({ id: item.id, title: item.canonical_title, finalScore });
+    scored.push({ id: item.id.toString(), title: item.canonical_title, finalScore });
   }
 
   scored.sort((left, right) => right.finalScore - left.finalScore);
@@ -312,7 +336,7 @@ async function runVerifying({ runId }: { runId: string; stepId: string }): Promi
       provider: provider.provider,
       model: provider.models.reasoning,
       purpose: 'story_verification',
-      request: { storyId: item.id, title: item.canonical_title },
+      request: { storyId: item.id.toString(), title: item.canonical_title },
       execute: () =>
         provider.generateJson({
           system: prompt.system,
@@ -330,7 +354,7 @@ async function runVerifying({ runId }: { runId: string; stepId: string }): Promi
     });
 
     byStatus[result.data.verification_status] = (byStatus[result.data.verification_status] ?? 0) + 1;
-    verified.push({ id: item.id, title: item.canonical_title, status: result.data.verification_status });
+    verified.push({ id: item.id.toString(), title: item.canonical_title, status: result.data.verification_status });
   }
 
   return {
@@ -385,9 +409,9 @@ async function runWriting({ runId }: { runId: string; stepId: string }): Promise
   const markdownPath = await writeAstroMarkdownDraft(draft, week.weekStart);
 
   const brief = await prisma.weekly_brief.upsert({
-    where: { run_id: runId },
+    where: { run_id: toDbId(runId) },
     create: {
-      run_id: runId,
+      run_id: toDbId(runId),
       week_start: week.weekStart,
       week_end: week.weekEnd,
       title: draft.title,
@@ -421,7 +445,7 @@ async function runWriting({ runId }: { runId: string; stepId: string }): Promise
   await prisma.brief_story.createMany({
     data: draft.stories.map((story) => ({
       brief_id: brief.id,
-      news_item_id: story.news_item_id,
+      news_item_id: toDbId(story.news_item_id),
       position: story.position,
       story_angle: story.story_angle,
       why_it_matters: story.why_it_matters,
@@ -463,7 +487,7 @@ async function runWriting({ runId }: { runId: string; stepId: string }): Promise
   });
 
   return {
-    briefId: brief.id,
+    briefId: brief.id.toString(),
     slug: draft.slug,
     storyCount: draft.stories.length,
     slideCount: draft.instagram_slides.length,
@@ -490,7 +514,7 @@ async function runReviewing({ runId }: { runId: string; stepId: string }): Promi
     provider: provider.provider,
     model: provider.models.reasoning,
     purpose: 'weekly_brief_quality_review',
-    request: { runId, briefId: brief.id },
+    request: { runId, briefId: brief.id.toString() },
     execute: () =>
       provider.generateJson({
         system: prompt.system,
@@ -523,7 +547,7 @@ async function runReviewing({ runId }: { runId: string; stepId: string }): Promi
   });
 
   return {
-    briefId: brief.id,
+    briefId: brief.id.toString(),
     passed: result.data.passed,
     issueCount: result.data.issues.length,
     provider: provider.provider,
@@ -537,14 +561,66 @@ async function runRendering({ runId }: { runId: string; stepId: string }): Promi
     throw new Error('RENDERING requires a generated weekly brief');
   }
 
-  await prisma.weekly_brief.update({
-    where: { id: brief.id },
-    data: { status: 'READY_FOR_REVIEW' },
+  const slideAsset = brief.content_assets.find((asset) => asset.type === 'instagram_slides');
+  const slides = readCarouselSlidesFromAsset(slideAsset?.metadata_json);
+
+  if (slides.length === 0) {
+    throw new Error('RENDERING requires instagram slide copy');
+  }
+
+  const outputDir = resolveGeneratedAssetPath(
+    'briefs',
+    sanitizePathSegment(brief.slug ?? brief.id.toString()),
+    'carousel',
+  );
+  const renderResult = await renderCarouselSlidesToPng(slides, {
+    outputDir,
+    fileNamePrefix: sanitizePathSegment(brief.slug ?? brief.id.toString()),
   });
 
+  await prisma.$transaction([
+    prisma.content_asset.deleteMany({
+      where: { brief_id: brief.id, type: 'instagram_slide_png' },
+    }),
+    prisma.content_asset.updateMany({
+      where: { brief_id: brief.id, type: { in: ['instagram_slides', 'instagram_alt_text'] } },
+      data: { status: 'ASSETS_RENDERED' },
+    }),
+    prisma.weekly_brief.update({
+      where: { id: brief.id },
+      data: { status: 'ASSETS_RENDERED' },
+    }),
+    prisma.content_asset.createMany({
+      data: renderResult.slides.map((slide) => {
+        const sourceSlide = slides[slide.index];
+        return {
+          brief_id: brief.id,
+          type: 'instagram_slide_png',
+          platform: 'instagram',
+          local_path: slide.localPath,
+          metadata_json: {
+            position: slide.position,
+            index: slide.index,
+            fileName: slide.fileName,
+            byteSize: slide.byteSize,
+            news_item_id: sourceSlide?.news_item_id,
+            title: sourceSlide?.title,
+          } as Prisma.InputJsonValue,
+          status: 'ASSETS_RENDERED',
+        };
+      }),
+    }),
+  ]);
+
   return {
-    briefId: brief.id,
-    message: 'Phase 5 will render PNG carousel assets; Phase 4 text draft is ready for review.',
+    briefId: brief.id.toString(),
+    renderedCount: renderResult.slides.length,
+    outputDir: renderResult.outputDir,
+    files: renderResult.slides.map((slide) => ({
+      position: slide.position,
+      localPath: slide.localPath,
+      byteSize: slide.byteSize,
+    })),
   };
 }
 
@@ -567,12 +643,13 @@ const STEP_HANDLERS: Partial<Record<WorkflowStepName, StepHandler>> = {
 };
 
 async function loadRunNewsItems(runId: string) {
+  const dbRunId = toDbId(runId);
   const runItems = await prisma.news_item.findMany({
     where: {
       source_links: {
         some: {
           raw_source_item: {
-            collected_in_run_id: runId,
+            collected_in_run_id: dbRunId,
           },
         },
       },
@@ -745,7 +822,7 @@ function buildContentStoryContexts(items: Awaited<ReturnType<typeof loadRunNewsI
     const rawItems = item.source_links.map((link) => link.raw_source_item);
     const primary = pickPrimaryRawItem(rawItems);
     return {
-      newsItemId: item.id,
+      newsItemId: item.id.toString(),
       title: item.canonical_title,
       url: item.canonical_url,
       sourceName: primary?.source?.name,
@@ -937,6 +1014,10 @@ function resolveContentDir(configuredPath: string): string {
   return resolve(findWorkspaceRoot(process.cwd()), configuredPath);
 }
 
+function resolveGeneratedAssetPath(...segments: string[]): string {
+  return resolve(findWorkspaceRoot(process.cwd()), GENERATED_ASSET_DIR, ...segments);
+}
+
 function findWorkspaceRoot(startDir: string): string {
   let current = startDir;
   for (let depth = 0; depth < 8; depth += 1) {
@@ -952,11 +1033,39 @@ function findWorkspaceRoot(startDir: string): string {
   return process.cwd();
 }
 
+function readCarouselSlidesFromAsset(metadata: unknown): CarouselSlideInput[] {
+  if (!isPlainRecord(metadata)) {
+    return [];
+  }
+
+  try {
+    return coerceCarouselSlides(metadata['slides']);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid instagram_slides asset metadata: ${message}`);
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizePathSegment(value: string): string {
+  const sanitized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  return sanitized.length > 0 ? sanitized : 'brief';
+}
+
 async function loadRunBrief(runId: string) {
+  const dbRunId = toDbId(runId);
   return prisma.weekly_brief.findFirst({
     where: {
       OR: [
-        { run_id: runId },
+        { run_id: dbRunId },
         {
           brief_stories: {
             some: {
@@ -964,7 +1073,7 @@ async function loadRunBrief(runId: string) {
                 source_links: {
                   some: {
                     raw_source_item: {
-                      collected_in_run_id: runId,
+                      collected_in_run_id: dbRunId,
                     },
                   },
                 },
@@ -1020,7 +1129,7 @@ function buildDraftFromBrief(brief: NonNullable<Awaited<ReturnType<typeof loadRu
     instagram_alt_text: typeof altMetadata?.altText === 'string' ? altMetadata.altText : 'Generated carousel alt text.',
     astro_markdown: typeof markdownMetadata?.markdown === 'string' ? markdownMetadata.markdown : '# Weekly DevBrief',
     stories: brief.brief_stories.map((story) => ({
-      news_item_id: story.news_item_id,
+      news_item_id: story.news_item_id.toString(),
       position: story.position,
       story_angle: story.story_angle ?? story.news_item.canonical_title,
       why_it_matters: story.why_it_matters ?? story.news_item.summary ?? story.news_item.canonical_title,
@@ -1034,11 +1143,12 @@ function buildDraftFromBrief(brief: NonNullable<Awaited<ReturnType<typeof loadRu
 // ─── Main workflow processor ──────────────────────────────────────────────────
 
 async function processWeeklyBrief(runId: string): Promise<void> {
-  await prisma.workflow_run.findUniqueOrThrow({ where: { id: runId } });
+  const dbRunId = toDbId(runId);
+  await prisma.workflow_run.findUniqueOrThrow({ where: { id: dbRunId } });
 
   // Mark run as started
   await prisma.workflow_run.update({
-    where: { id: runId },
+    where: { id: dbRunId },
     data: {
       status: 'COLLECTING',
       started_at: new Date(),
@@ -1048,7 +1158,7 @@ async function processWeeklyBrief(runId: string): Promise<void> {
   for (const stepDef of WEEKLY_BRIEF_STEPS) {
     const step = await prisma.workflow_step.create({
       data: {
-        run_id: runId,
+        run_id: dbRunId,
         step_name: stepDef.name,
         status: 'RUNNING',
         started_at: new Date(),
@@ -1058,7 +1168,7 @@ async function processWeeklyBrief(runId: string): Promise<void> {
     });
 
     await prisma.workflow_run.update({
-      where: { id: runId },
+      where: { id: dbRunId },
       data: { current_step: stepDef.name },
     });
 
@@ -1066,7 +1176,7 @@ async function processWeeklyBrief(runId: string): Promise<void> {
     let output: Record<string, unknown>;
 
     try {
-      output = await handler({ runId, stepId: step.id });
+      output = await handler({ runId, stepId: step.id.toString() });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       await prisma.workflow_step.update({
@@ -1089,13 +1199,13 @@ async function processWeeklyBrief(runId: string): Promise<void> {
 
     const next = nextState(stepDef.name as WorkflowStepName);
     await prisma.workflow_run.update({
-      where: { id: runId },
+      where: { id: dbRunId },
       data: { status: next },
     });
   }
 
   await prisma.workflow_run.update({
-    where: { id: runId },
+    where: { id: dbRunId },
     data: {
       status: 'READY_FOR_REVIEW',
       finished_at: new Date(),
@@ -1126,7 +1236,7 @@ const worker = new Worker(
       console.error(`[worker] Run ${runId} failed:`, message);
 
       await prisma.workflow_run.update({
-        where: { id: runId },
+        where: { id: toDbId(runId) },
         data: {
           status: 'FAILED',
           finished_at: new Date(),

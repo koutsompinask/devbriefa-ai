@@ -1,6 +1,6 @@
 -- Link each generated weekly brief to the workflow run that produced it.
 -- Nullable keeps existing Phase 1-3 data valid; unique preserves one draft per run.
-ALTER TABLE "weekly_brief" ADD COLUMN "run_id" TEXT;
+ALTER TABLE "weekly_brief" ADD COLUMN "run_id" BIGINT;
 
 CREATE UNIQUE INDEX "weekly_brief_run_id_key" ON "weekly_brief"("run_id");
 

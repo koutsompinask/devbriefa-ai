@@ -12,7 +12,8 @@ CREATE TYPE "ContentStatus" AS ENUM ('DRAFT_GENERATED', 'FACT_CHECKED', 'ASSETS_
 
 -- CreateTable
 CREATE TABLE "source" (
-    "id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "slug" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "type" TEXT NOT NULL,
     "url" TEXT NOT NULL,
@@ -26,10 +27,12 @@ CREATE TABLE "source" (
     CONSTRAINT "source_pkey" PRIMARY KEY ("id")
 );
 
+CREATE UNIQUE INDEX "source_slug_key" ON "source"("slug");
+
 -- CreateTable
 CREATE TABLE "raw_source_item" (
-    "id" TEXT NOT NULL,
-    "source_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "source_id" BIGINT NOT NULL,
     "external_id" TEXT,
     "title" TEXT NOT NULL,
     "url" TEXT NOT NULL,
@@ -46,7 +49,7 @@ CREATE TABLE "raw_source_item" (
 
 -- CreateTable
 CREATE TABLE "news_item" (
-    "id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
     "canonical_title" TEXT NOT NULL,
     "canonical_url" TEXT NOT NULL,
     "summary" TEXT,
@@ -68,7 +71,7 @@ CREATE TABLE "news_item" (
 
 -- CreateTable
 CREATE TABLE "weekly_brief" (
-    "id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
     "week_start" TIMESTAMP(3) NOT NULL,
     "week_end" TIMESTAMP(3) NOT NULL,
     "title" TEXT,
@@ -89,9 +92,9 @@ CREATE TABLE "weekly_brief" (
 
 -- CreateTable
 CREATE TABLE "brief_story" (
-    "id" TEXT NOT NULL,
-    "brief_id" TEXT NOT NULL,
-    "news_item_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "brief_id" BIGINT NOT NULL,
+    "news_item_id" BIGINT NOT NULL,
     "position" INTEGER NOT NULL,
     "story_angle" TEXT,
     "why_it_matters" TEXT,
@@ -103,8 +106,8 @@ CREATE TABLE "brief_story" (
 
 -- CreateTable
 CREATE TABLE "content_asset" (
-    "id" TEXT NOT NULL,
-    "brief_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "brief_id" BIGINT NOT NULL,
     "type" TEXT NOT NULL,
     "platform" TEXT,
     "local_path" TEXT,
@@ -119,7 +122,7 @@ CREATE TABLE "content_asset" (
 
 -- CreateTable
 CREATE TABLE "workflow_run" (
-    "id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
     "type" TEXT NOT NULL,
     "status" "WorkflowRunState" NOT NULL DEFAULT 'CREATED',
     "current_step" TEXT,
@@ -134,8 +137,8 @@ CREATE TABLE "workflow_run" (
 
 -- CreateTable
 CREATE TABLE "workflow_step" (
-    "id" TEXT NOT NULL,
-    "run_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "run_id" BIGINT NOT NULL,
     "step_name" TEXT NOT NULL,
     "status" "StepStatus" NOT NULL DEFAULT 'PENDING',
     "started_at" TIMESTAMP(3),
@@ -152,7 +155,7 @@ CREATE TABLE "workflow_step" (
 
 -- CreateTable
 CREATE TABLE "llm_call" (
-    "id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
     "provider" TEXT NOT NULL,
     "model" TEXT NOT NULL,
     "purpose" TEXT,
@@ -169,8 +172,8 @@ CREATE TABLE "llm_call" (
 
 -- CreateTable
 CREATE TABLE "publishing_record" (
-    "id" TEXT NOT NULL,
-    "brief_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "brief_id" BIGINT NOT NULL,
     "platform" TEXT NOT NULL,
     "status" TEXT NOT NULL,
     "external_id" TEXT,

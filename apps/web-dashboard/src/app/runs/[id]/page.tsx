@@ -68,6 +68,7 @@ interface ContentAsset {
   type: string;
   platform: string | null;
   local_path: string | null;
+  public_url: string | null;
   metadata_json: unknown;
   status: string;
 }
@@ -190,6 +191,11 @@ function readQualityReview(metadata: unknown): QualityReviewPreview | null {
     fact_check_notes: typeof metadata['fact_check_notes'] === 'string' ? metadata['fact_check_notes'] : undefined,
     style_notes: typeof metadata['style_notes'] === 'string' ? metadata['style_notes'] : undefined,
   };
+}
+
+function readAssetSlidePosition(metadata: unknown): number {
+  if (!isRecord(metadata)) return 0;
+  return typeof metadata['position'] === 'number' ? metadata['position'] : 0;
 }
 
 export default function RunDetailPage() {
@@ -333,6 +339,9 @@ export default function RunDetailPage() {
   const slides = readSlides(slideAsset?.metadata_json);
   const altText = readAltText(altAsset?.metadata_json);
   const qualityReview = readQualityReview(reviewAsset?.metadata_json);
+  const renderedSlideAssets = (brief?.content_assets ?? [])
+    .filter((asset) => asset.type === 'instagram_slide_png')
+    .sort((left, right) => readAssetSlidePosition(left.metadata_json) - readAssetSlidePosition(right.metadata_json));
 
   if (loading) {
     return (
@@ -490,6 +499,33 @@ export default function RunDetailPage() {
                 </div>
                 {brief.summary && <p className="mb-0 mt-2">{brief.summary}</p>}
               </div>
+
+              {renderedSlideAssets.length > 0 && (
+                <div className="mb-3">
+                  <h5 className="h6">Rendered Carousel</h5>
+                  <div className="row g-3">
+                    {renderedSlideAssets.map((asset, index) => {
+                      const position = readAssetSlidePosition(asset.metadata_json);
+                      return (
+                        <div className="col-md-6 col-xl-4" key={asset.id}>
+                          <div className="border rounded p-2 h-100 bg-light">
+                            <img
+                              src={`${API_BASE}/api/content-assets/${asset.id}/file`}
+                              alt={`Rendered Instagram slide ${position || index + 1}`}
+                              className="img-fluid rounded border bg-white"
+                              style={{ aspectRatio: '1 / 1', objectFit: 'contain', width: '100%' }}
+                            />
+                            <div className="small text-muted mt-2 d-flex justify-content-between gap-2">
+                              <span>Slide {position || index + 1}</span>
+                              <span>{asset.status}</span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {slides.length > 0 && (
                 <div className="mb-3">

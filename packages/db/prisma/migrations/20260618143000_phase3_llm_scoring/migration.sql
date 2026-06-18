@@ -5,9 +5,9 @@ ADD COLUMN "final_score" DOUBLE PRECISION,
 ADD COLUMN "scoring_reasoning" TEXT;
 
 CREATE TABLE "news_item_source" (
-    "id" TEXT NOT NULL,
-    "news_item_id" TEXT NOT NULL,
-    "raw_source_item_id" TEXT NOT NULL,
+    "id" BIGSERIAL NOT NULL,
+    "news_item_id" BIGINT NOT NULL,
+    "raw_source_item_id" BIGINT NOT NULL,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "news_item_source_pkey" PRIMARY KEY ("id")

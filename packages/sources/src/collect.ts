@@ -37,10 +37,12 @@ export interface CollectOptions {
 import { RssAdapter } from './adapters/rss.adapter.js';
 import { HackerNewsAdapter } from './adapters/hackernews.adapter.js';
 import { GitHubTrendingAdapter } from './adapters/github-trending.adapter.js';
+import { AnthropicNewsAdapter } from './adapters/anthropic-news.adapter.js';
 import type { SourceAdapter } from './adapters/types.js';
 
 const ADAPTERS: SourceAdapter[] = [
   new HackerNewsAdapter(),
+  new AnthropicNewsAdapter(),
   new GitHubTrendingAdapter(),
   new RssAdapter(),
 ];
