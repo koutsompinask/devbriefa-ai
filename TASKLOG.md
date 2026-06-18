@@ -3,6 +3,24 @@
 Status legend: `doing` · `done` · `blocked`. Newest first. Convert relative dates to absolute.
 
 ## 2026-06-18
+- **done** — Phase 4 (Content generation): all acceptance criteria passed.
+  Plan: `plans/phase-4-content-generation.md`.
+  - **Core content:** added `@devbrief/core` content schemas and prompt builders for weekly brief drafts,
+    Instagram slides, captions, alt text, Astro Markdown, story angles, sources, and quality review.
+  - **Schema:** migration `20260618154000_phase4_brief_run_link` adds nullable unique
+    `weekly_brief.run_id` so generated briefs are tied directly to the workflow run that produced them.
+  - **Worker:** implemented `WRITING`, `REVIEWING`, and the Phase 5 handoff `RENDERING`; drafts persist
+    to `weekly_brief`, `brief_story`, and `content_asset`, and Astro Markdown is written under
+    `apps/astro-site/src/content/briefs`. Later PNG rendering remains Phase 5.
+  - **API/dashboard:** added run-scoped brief reads plus basic brief read APIs; run detail now previews the
+    generated draft, slides, caption, alt text, story angles, Astro path, and quality-review notes.
+  - **Verification:** applied migration and regenerated Prisma client; `pnpm -r run typecheck` clean;
+    `pnpm --filter @devbrief/web-dashboard run build` succeeded. Smoke run `cmqjnsene000015z1oemo2sqw`
+    reached `READY_FOR_REVIEW` and generated a 5-story draft. A follow-up duplicate-heavy run exposed
+    the need for direct run/brief linking and workspace-root Astro path resolution; after the fix,
+    smoke run `cmqjnxh0x000012on2w1qbe5l` reached `READY_FOR_REVIEW`, created brief
+    `cmqjnxk6q00dnhyxdaxa5rxas`, wrote 4 content assets, and wrote
+    `apps/astro-site/src/content/briefs/2026-06-15-weekly-devbrief-cmqjnxh0.md`.
 - **done** — Agent delegation guidance update: captured the Phase 3 subagent lesson in
   `AGENTS.md` and `CLAUDE.md`; replaced the too-broad `.claude/agents/plan-implementer.md`
   with a narrow implementation-worker config; added generic `.agents/phase-implementor.md`.

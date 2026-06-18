@@ -63,6 +63,56 @@ interface ScoredNewsItem {
   source_links: NewsItemSourceLink[];
 }
 
+interface ContentAsset {
+  id: string;
+  type: string;
+  platform: string | null;
+  local_path: string | null;
+  metadata_json: unknown;
+  status: string;
+}
+
+interface BriefStory {
+  id: string;
+  position: number;
+  story_angle: string | null;
+  why_it_matters: string | null;
+  practical_takeaway: string | null;
+  news_item: {
+    id: string;
+    canonical_title: string;
+    canonical_url: string;
+    verification_status: string;
+  };
+}
+
+interface GeneratedBrief {
+  id: string;
+  title: string | null;
+  slug: string | null;
+  status: string;
+  summary: string | null;
+  instagram_caption: string | null;
+  astro_markdown_path: string | null;
+  brief_stories: BriefStory[];
+  content_assets: ContentAsset[];
+}
+
+interface InstagramSlidePreview {
+  position: number;
+  title: string;
+  body: string;
+  source_label?: string;
+  news_item_id?: string;
+}
+
+interface QualityReviewPreview {
+  passed?: boolean;
+  issues?: Array<{ severity?: string; field?: string; message?: string; news_item_id?: string }>;
+  fact_check_notes?: string;
+  style_notes?: string;
+}
+
 interface CollectingTotals {
   sources: number;
   ok: number;
@@ -94,10 +144,52 @@ const TERMINAL_STATES = new Set([
 
 function statusBadgeClass(status: string): string {
   if (status === 'SUCCEEDED' || status === 'READY_FOR_REVIEW') return 'success';
+  if (status === 'FACT_CHECKED' || status === 'ASSETS_RENDERED') return 'success';
   if (status === 'FAILED' || status === 'CANCELLED') return 'danger';
   if (status === 'RUNNING' || status === 'COLLECTING') return 'primary';
   if (status === 'PENDING') return 'secondary';
+  if (status === 'DRAFT_GENERATED') return 'warning';
   return 'info';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readSlides(metadata: unknown): InstagramSlidePreview[] {
+  if (!isRecord(metadata) || !Array.isArray(metadata['slides'])) return [];
+  return metadata['slides'].filter(isSlidePreview);
+}
+
+function isSlidePreview(value: unknown): value is InstagramSlidePreview {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value['position'] === 'number' &&
+    typeof value['title'] === 'string' &&
+    typeof value['body'] === 'string'
+  );
+}
+
+function readAltText(metadata: unknown): string | null {
+  if (!isRecord(metadata)) return null;
+  return typeof metadata['altText'] === 'string' ? metadata['altText'] : null;
+}
+
+function readQualityReview(metadata: unknown): QualityReviewPreview | null {
+  if (!isRecord(metadata)) return null;
+  return {
+    passed: typeof metadata['passed'] === 'boolean' ? metadata['passed'] : undefined,
+    issues: Array.isArray(metadata['issues'])
+      ? metadata['issues'].filter(isRecord).map((issue) => ({
+        severity: typeof issue['severity'] === 'string' ? issue['severity'] : undefined,
+        field: typeof issue['field'] === 'string' ? issue['field'] : undefined,
+        message: typeof issue['message'] === 'string' ? issue['message'] : undefined,
+        news_item_id: typeof issue['news_item_id'] === 'string' ? issue['news_item_id'] : undefined,
+      }))
+      : [],
+    fact_check_notes: typeof metadata['fact_check_notes'] === 'string' ? metadata['fact_check_notes'] : undefined,
+    style_notes: typeof metadata['style_notes'] === 'string' ? metadata['style_notes'] : undefined,
+  };
 }
 
 export default function RunDetailPage() {
@@ -107,6 +199,7 @@ export default function RunDetailPage() {
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [items, setItems] = useState<CollectedItem[]>([]);
   const [newsItems, setNewsItems] = useState<ScoredNewsItem[]>([]);
+  const [brief, setBrief] = useState<GeneratedBrief | null>(null);
   const [itemPagination, setItemPagination] = useState<PaginationMeta>({
     page: 1,
     pageSize: 25,
@@ -116,9 +209,11 @@ export default function RunDetailPage() {
   const [loading, setLoading] = useState(true);
   const [itemsLoading, setItemsLoading] = useState(true);
   const [newsItemsLoading, setNewsItemsLoading] = useState(true);
+  const [briefLoading, setBriefLoading] = useState(true);
   const [runRefreshing, setRunRefreshing] = useState(false);
   const [itemsRefreshing, setItemsRefreshing] = useState(false);
   const [newsItemsRefreshing, setNewsItemsRefreshing] = useState(false);
+  const [briefRefreshing, setBriefRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isTerminal = run ? TERMINAL_STATES.has(run.status) : false;
@@ -171,6 +266,24 @@ export default function RunDetailPage() {
     }
   }, [id]);
 
+  const fetchBrief = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/runs/${id}/brief`);
+      if (res.status === 404) {
+        setBrief(null);
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as GeneratedBrief;
+      setBrief(data);
+    } catch {
+      // ignore brief fetch errors
+    } finally {
+      setBriefLoading(false);
+      setBriefRefreshing(false);
+    }
+  }, [id]);
+
   useEffect(() => {
     void fetchRun();
   }, [fetchRun]);
@@ -182,6 +295,10 @@ export default function RunDetailPage() {
   useEffect(() => {
     void fetchNewsItems();
   }, [fetchNewsItems]);
+
+  useEffect(() => {
+    void fetchBrief();
+  }, [fetchBrief]);
 
   function refreshRun() {
     setRunRefreshing(true);
@@ -198,6 +315,11 @@ export default function RunDetailPage() {
     void fetchNewsItems();
   }
 
+  function refreshBrief() {
+    setBriefRefreshing(true);
+    void fetchBrief();
+  }
+
   function goToItemsPage(page: number) {
     setItemsLoading(true);
     setItemPagination((current) => ({ ...current, page }));
@@ -205,6 +327,12 @@ export default function RunDetailPage() {
 
   const collectingStep = run?.steps.find((s) => s.step_name === 'COLLECTING');
   const collectingTotals = collectingStep?.output_json?.['totals'] as CollectingTotals | undefined;
+  const slideAsset = brief?.content_assets.find((asset) => asset.type === 'instagram_slides');
+  const altAsset = brief?.content_assets.find((asset) => asset.type === 'instagram_alt_text');
+  const reviewAsset = brief?.content_assets.find((asset) => asset.type === 'quality_review');
+  const slides = readSlides(slideAsset?.metadata_json);
+  const altText = readAltText(altAsset?.metadata_json);
+  const qualityReview = readQualityReview(reviewAsset?.metadata_json);
 
   if (loading) {
     return (
@@ -323,6 +451,140 @@ export default function RunDetailPage() {
           </table>
         </div>
       )}
+
+      {/* Generated brief preview */}
+      <div className="card mb-4">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <h3 className="h5 mb-0">Draft Brief</h3>
+          <div className="d-flex align-items-center gap-2">
+            {brief && (
+              <span className={`badge bg-${statusBadgeClass(brief.status)}`}>
+                {brief.status}
+              </span>
+            )}
+            <button
+              className="btn btn-sm btn-outline-secondary"
+              onClick={refreshBrief}
+              disabled={briefRefreshing || briefLoading}
+            >
+              {briefRefreshing ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+        <div className="card-body">
+          {!brief ? (
+            <div className="text-muted">
+              {briefLoading
+                ? 'Loading draft brief...'
+                : isTerminal
+                ? 'No draft brief generated for this run.'
+                : 'Generating draft brief...'}
+            </div>
+          ) : (
+            <div>
+              <div className="mb-3">
+                <h4 className="h5 mb-1">{brief.title ?? 'Untitled brief'}</h4>
+                <div className="text-muted small">
+                  {brief.slug ?? brief.id}
+                  {brief.astro_markdown_path ? ` · ${brief.astro_markdown_path}` : ''}
+                </div>
+                {brief.summary && <p className="mb-0 mt-2">{brief.summary}</p>}
+              </div>
+
+              {slides.length > 0 && (
+                <div className="mb-3">
+                  <h5 className="h6">Instagram Slides</h5>
+                  <div className="row g-2">
+                    {slides.map((slide) => (
+                      <div className="col-md-6 col-xl-4" key={`${slide.position}-${slide.title}`}>
+                        <div className="border rounded p-3 h-100">
+                          <div className="text-muted small mb-1">Slide {slide.position}</div>
+                          <div className="fw-semibold">{slide.title}</div>
+                          <div className="small mt-1">{slide.body}</div>
+                          {slide.source_label && (
+                            <div className="small text-muted mt-2">{slide.source_label}</div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {brief.instagram_caption && (
+                <div className="mb-3">
+                  <h5 className="h6">Caption</h5>
+                  <pre className="small bg-light border rounded p-3 mb-0 text-wrap">
+                    {brief.instagram_caption}
+                  </pre>
+                </div>
+              )}
+
+              {altText && (
+                <div className="mb-3">
+                  <h5 className="h6">Alt Text</h5>
+                  <p className="small mb-0">{altText}</p>
+                </div>
+              )}
+
+              {brief.brief_stories.length > 0 && (
+                <div className="mb-3">
+                  <h5 className="h6">Story Angles</h5>
+                  <div className="list-group">
+                    {brief.brief_stories.map((story) => (
+                      <div className="list-group-item" key={story.id}>
+                        <div className="d-flex justify-content-between gap-3">
+                          <a
+                            href={story.news_item.canonical_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="fw-semibold text-decoration-none"
+                          >
+                            {story.position}. {story.story_angle ?? story.news_item.canonical_title}
+                          </a>
+                          <span className={`badge bg-${statusBadgeClass(story.news_item.verification_status)}`}>
+                            {story.news_item.verification_status}
+                          </span>
+                        </div>
+                        {story.why_it_matters && (
+                          <div className="small mt-2">{story.why_it_matters}</div>
+                        )}
+                        {story.practical_takeaway && (
+                          <div className="small text-muted mt-1">{story.practical_takeaway}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {qualityReview && (
+                <div>
+                  <h5 className="h6">Quality Review</h5>
+                  <div className="small">
+                    <span className={`badge bg-${qualityReview.passed ? 'success' : 'warning'} me-2`}>
+                      {qualityReview.passed ? 'Passed' : 'Needs review'}
+                    </span>
+                    {qualityReview.fact_check_notes}
+                  </div>
+                  {qualityReview.style_notes && (
+                    <div className="small text-muted mt-1">{qualityReview.style_notes}</div>
+                  )}
+                  {qualityReview.issues && qualityReview.issues.length > 0 && (
+                    <ul className="small mt-2 mb-0">
+                      {qualityReview.issues.map((issue, index) => (
+                        <li key={`${issue.field ?? 'issue'}-${index}`}>
+                          {issue.severity ?? 'note'}: {issue.message ?? 'Review issue'}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Scored stories panel */}
       <div className="card mb-4">

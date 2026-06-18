@@ -144,6 +144,7 @@ model news_item_source {
 
 model weekly_brief {
   id                    String        @id @default(cuid())
+  run_id                String?       @unique
   week_start            DateTime
   week_end              DateTime
   title                 String?
@@ -159,6 +160,7 @@ model weekly_brief {
   created_at            DateTime      @default(now())
   updated_at            DateTime      @updatedAt
 
+  run                workflow_run?       @relation(fields: [run_id], references: [id])
   brief_stories      brief_story[]
   content_assets     content_asset[]
   publishing_records publishing_record[]
@@ -211,6 +213,7 @@ model workflow_run {
 
   steps           workflow_step[]
   collected_items raw_source_item[]
+  weekly_brief    weekly_brief?
 }
 
 model workflow_step {

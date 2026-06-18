@@ -127,7 +127,7 @@ app.get<{ Params: { id: string }; Querystring: PaginationQuery }>(
 
 // GET /api/runs/:id/news-items — ranked/scored news items sourced from this run
 app.get<{ Params: { id: string } }>('/api/runs/:id/news-items', async (req, reply) => {
-  const rows = await prisma.news_item.findMany({
+  let rows = await prisma.news_item.findMany({
     where: {
       source_links: {
         some: {
@@ -149,7 +149,120 @@ app.get<{ Params: { id: string } }>('/api/runs/:id/news-items', async (req, repl
     orderBy: [{ final_score: 'desc' }, { created_at: 'desc' }],
   });
 
+  if (rows.length === 0) {
+    const brief = await prisma.weekly_brief.findUnique({
+      where: { run_id: req.params.id },
+      include: {
+        brief_stories: {
+          orderBy: { position: 'asc' },
+          include: {
+            news_item: {
+              include: {
+                source_links: {
+                  include: {
+                    raw_source_item: {
+                      include: { source: { select: { id: true, name: true, trust_level: true } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    rows = brief?.brief_stories.map((story) => story.news_item) ?? [];
+  }
+
   return reply.send(rows);
+});
+
+// GET /api/runs/:id/brief — generated draft brief for a run
+app.get<{ Params: { id: string } }>('/api/runs/:id/brief', async (req, reply) => {
+  const brief = await prisma.weekly_brief.findFirst({
+    where: {
+      OR: [
+        { run_id: req.params.id },
+        {
+          brief_stories: {
+            some: {
+              news_item: {
+                source_links: {
+                  some: {
+                    raw_source_item: {
+                      collected_in_run_id: req.params.id,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+    include: {
+      brief_stories: {
+        orderBy: { position: 'asc' },
+        include: {
+          news_item: {
+            include: {
+              source_links: {
+                include: {
+                  raw_source_item: {
+                    include: { source: { select: { id: true, name: true, trust_level: true } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      content_assets: { orderBy: { created_at: 'asc' } },
+    },
+    orderBy: { updated_at: 'desc' },
+  });
+
+  if (!brief) return reply.status(404).send({ error: 'Brief not found for run' });
+  return reply.send(brief);
+});
+
+// GET /api/briefs — paginated generated briefs
+app.get<{ Querystring: PaginationQuery }>('/api/briefs', async (req, reply) => {
+  const { page, pageSize, skip } = getPagination(req.query, 20, 100);
+  const [total, briefs] = await prisma.$transaction([
+    prisma.weekly_brief.count(),
+    prisma.weekly_brief.findMany({
+      orderBy: { created_at: 'desc' },
+      skip,
+      take: pageSize,
+      include: {
+        _count: { select: { brief_stories: true, content_assets: true } },
+      },
+    }),
+  ]);
+
+  return reply.send({
+    data: briefs,
+    pagination: paginationMeta(total, page, pageSize),
+  });
+});
+
+// GET /api/briefs/:id — generated brief detail
+app.get<{ Params: { id: string } }>('/api/briefs/:id', async (req, reply) => {
+  const brief = await prisma.weekly_brief.findUnique({
+    where: { id: req.params.id },
+    include: {
+      brief_stories: {
+        orderBy: { position: 'asc' },
+        include: { news_item: true },
+      },
+      content_assets: { orderBy: { created_at: 'asc' } },
+      publishing_records: { orderBy: { created_at: 'desc' } },
+    },
+  });
+
+  if (!brief) return reply.status(404).send({ error: 'Brief not found' });
+  return reply.send(brief);
 });
 
 // GET /api/sources — list all sources

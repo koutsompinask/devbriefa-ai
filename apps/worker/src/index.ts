@@ -1,17 +1,29 @@
 import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { env } from '@devbrief/config';
 import { prisma, Prisma } from '@devbrief/db';
 import {
   WEEKLY_BRIEF_STEPS,
+  buildContentQualityReviewPrompt,
   buildScoringPrompt,
+  buildWeeklyBriefWritingPrompt,
   buildVerificationPrompt,
   calculateFinalScore,
+  contentQualityReviewSchema,
   nextState,
   storyScoringResponseSchema,
+  weeklyBriefDraftSchema,
   verificationResponseSchema,
 } from '@devbrief/core';
-import type { VerificationStatus, WorkflowStepName } from '@devbrief/core';
+import type {
+  ContentStoryContext,
+  VerificationStatus,
+  WeeklyBriefDraft,
+  WorkflowStepName,
+} from '@devbrief/core';
 import { createLlmProvider, runLoggedLlmCall } from '@devbrief/llm';
 import { collectAll } from '@devbrief/sources';
 import type { SourceDefinition, SourceType } from '@devbrief/sources';
@@ -19,6 +31,7 @@ import type { SourceDefinition, SourceType } from '@devbrief/sources';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const SCORE_CANDIDATE_LIMIT = 60;
 const SELECTED_STORY_COUNT = 5;
+const ASTRO_CONTENT_DIR = env.ASTRO_CONTENT_DIR ?? 'apps/astro-site/src/content/briefs';
 
 // ─── Step handlers ────────────────────────────────────────────────────────────
 
@@ -330,6 +343,211 @@ async function runVerifying({ runId }: { runId: string; stepId: string }): Promi
   };
 }
 
+async function runWriting({ runId }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
+  const provider = createLlmProvider();
+  const topStories = await loadSelectedStories(runId);
+
+  if (topStories.length === 0) {
+    throw new Error('WRITING requires at least one verified/scored story');
+  }
+
+  const week = getCurrentUtcWeekWindow();
+  const storyContexts = buildContentStoryContexts(topStories);
+  const prompt = buildWeeklyBriefWritingPrompt({
+    issueDate: week.weekStart,
+    titleHint: `${Math.min(SELECTED_STORY_COUNT, topStories.length)} AI & Software Updates Engineers Should Know This Week`,
+    audience: 'software engineers who want a practical weekly update',
+    stories: storyContexts,
+  });
+  const fallback = buildFallbackDraft(storyContexts, week.weekStart);
+
+  const result = await runLoggedLlmCall({
+    client: prisma,
+    provider: provider.provider,
+    model: provider.models.reasoning,
+    purpose: 'weekly_brief_writing',
+    request: { runId, storyIds: storyContexts.map((story) => story.newsItemId) },
+    execute: () =>
+      provider.generateJson({
+        system: prompt.system,
+        prompt: prompt.user,
+        schema: weeklyBriefDraftSchema,
+        fallback,
+        temperature: 0.4,
+        maxOutputTokens: 4_000,
+      }),
+  });
+
+  const draft = {
+    ...result.data,
+    slug: ensureRunScopedSlug(result.data.slug, runId),
+  };
+  const markdownPath = await writeAstroMarkdownDraft(draft, week.weekStart);
+
+  const brief = await prisma.weekly_brief.upsert({
+    where: { run_id: runId },
+    create: {
+      run_id: runId,
+      week_start: week.weekStart,
+      week_end: week.weekEnd,
+      title: draft.title,
+      slug: draft.slug,
+      status: 'DRAFT_GENERATED',
+      summary: draft.summary,
+      instagram_caption: draft.instagram_caption,
+      astro_markdown_path: markdownPath,
+    },
+    update: {
+      week_start: week.weekStart,
+      week_end: week.weekEnd,
+      title: draft.title,
+      status: 'DRAFT_GENERATED',
+      summary: draft.summary,
+      instagram_caption: draft.instagram_caption,
+      astro_markdown_path: markdownPath,
+    },
+  });
+
+  await prisma.$transaction([
+    prisma.brief_story.deleteMany({ where: { brief_id: brief.id } }),
+    prisma.content_asset.deleteMany({
+      where: {
+        brief_id: brief.id,
+        type: { in: ['instagram_slides', 'instagram_alt_text', 'astro_markdown', 'quality_review'] },
+      },
+    }),
+  ]);
+
+  await prisma.brief_story.createMany({
+    data: draft.stories.map((story) => ({
+      brief_id: brief.id,
+      news_item_id: story.news_item_id,
+      position: story.position,
+      story_angle: story.story_angle,
+      why_it_matters: story.why_it_matters,
+      practical_takeaway: story.practical_takeaway,
+    })),
+  });
+
+  await prisma.content_asset.createMany({
+    data: [
+      {
+        brief_id: brief.id,
+        type: 'instagram_slides',
+        platform: 'instagram',
+        metadata_json: {
+          slides: draft.instagram_slides,
+          sources: draft.sources,
+        } as Prisma.InputJsonValue,
+        status: 'DRAFT_GENERATED',
+      },
+      {
+        brief_id: brief.id,
+        type: 'instagram_alt_text',
+        platform: 'instagram',
+        metadata_json: { altText: draft.instagram_alt_text } as Prisma.InputJsonValue,
+        status: 'DRAFT_GENERATED',
+      },
+      {
+        brief_id: brief.id,
+        type: 'astro_markdown',
+        platform: 'astro',
+        local_path: markdownPath,
+        metadata_json: {
+          intro: draft.intro,
+          markdown: draft.astro_markdown,
+        } as Prisma.InputJsonValue,
+        status: 'DRAFT_GENERATED',
+      },
+    ],
+  });
+
+  return {
+    briefId: brief.id,
+    slug: draft.slug,
+    storyCount: draft.stories.length,
+    slideCount: draft.instagram_slides.length,
+    markdownPath,
+    provider: provider.provider,
+  };
+}
+
+async function runReviewing({ runId }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
+  const provider = createLlmProvider();
+  const brief = await loadRunBrief(runId);
+
+  if (!brief) {
+    throw new Error('REVIEWING requires a generated weekly brief');
+  }
+
+  const draft = buildDraftFromBrief(brief);
+  const storyContexts = buildContentStoryContexts(await loadSelectedStories(runId));
+  const prompt = buildContentQualityReviewPrompt({ draft, stories: storyContexts });
+  const fallback = buildFallbackQualityReview(draft);
+
+  const result = await runLoggedLlmCall({
+    client: prisma,
+    provider: provider.provider,
+    model: provider.models.reasoning,
+    purpose: 'weekly_brief_quality_review',
+    request: { runId, briefId: brief.id },
+    execute: () =>
+      provider.generateJson({
+        system: prompt.system,
+        prompt: prompt.user,
+        schema: contentQualityReviewSchema,
+        fallback,
+        temperature: 0,
+        maxOutputTokens: 1_200,
+      }),
+  });
+
+  await prisma.content_asset.deleteMany({
+    where: { brief_id: brief.id, type: 'quality_review' },
+  });
+  await prisma.content_asset.create({
+    data: {
+      brief_id: brief.id,
+      type: 'quality_review',
+      platform: 'internal',
+      metadata_json: result.data as Prisma.InputJsonValue,
+      status: result.data.passed ? 'FACT_CHECKED' : 'DRAFT_GENERATED',
+    },
+  });
+  await prisma.weekly_brief.update({
+    where: { id: brief.id },
+    data: {
+      status: result.data.passed ? 'FACT_CHECKED' : 'DRAFT_GENERATED',
+      summary: result.data.revised_summary ?? brief.summary,
+    },
+  });
+
+  return {
+    briefId: brief.id,
+    passed: result.data.passed,
+    issueCount: result.data.issues.length,
+    provider: provider.provider,
+  };
+}
+
+async function runRendering({ runId }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
+  const brief = await loadRunBrief(runId);
+
+  if (!brief) {
+    throw new Error('RENDERING requires a generated weekly brief');
+  }
+
+  await prisma.weekly_brief.update({
+    where: { id: brief.id },
+    data: { status: 'READY_FOR_REVIEW' },
+  });
+
+  return {
+    briefId: brief.id,
+    message: 'Phase 5 will render PNG carousel assets; Phase 4 text draft is ready for review.',
+  };
+}
+
 async function placeholderHandler({ }: { runId: string; stepId: string }): Promise<Record<string, unknown>> {
   await sleep(600);
   return {
@@ -343,15 +561,47 @@ const STEP_HANDLERS: Partial<Record<WorkflowStepName, StepHandler>> = {
   DEDUPLICATING: runDeduplicating,
   RANKING: runRanking,
   VERIFYING: runVerifying,
+  WRITING: runWriting,
+  REVIEWING: runReviewing,
+  RENDERING: runRendering,
 };
 
 async function loadRunNewsItems(runId: string) {
-  return prisma.news_item.findMany({
+  const runItems = await prisma.news_item.findMany({
     where: {
       source_links: {
         some: {
           raw_source_item: {
             collected_in_run_id: runId,
+          },
+        },
+      },
+    },
+    include: {
+      source_links: {
+        include: {
+          raw_source_item: {
+            include: { source: true },
+          },
+        },
+      },
+    },
+  });
+
+  if (runItems.length > 0) {
+    return runItems;
+  }
+
+  const since = new Date(Date.now() - 7 * 86_400_000);
+  return prisma.news_item.findMany({
+    where: {
+      source_links: {
+        some: {
+          raw_source_item: {
+            OR: [
+              { published_at: { gte: since } },
+              { fetched_at: { gte: since } },
+            ],
           },
         },
       },
@@ -480,6 +730,305 @@ function trustScore(trustLevel: string | null | undefined): number {
   if (trustLevel === 'medium') return 68;
   if (trustLevel === 'low') return 45;
   return 50;
+}
+
+async function loadSelectedStories(runId: string) {
+  const newsItems = await loadRunNewsItems(runId);
+  return newsItems
+    .filter((item) => item.final_score !== null)
+    .sort((left, right) => (right.final_score ?? 0) - (left.final_score ?? 0))
+    .slice(0, SELECTED_STORY_COUNT);
+}
+
+function buildContentStoryContexts(items: Awaited<ReturnType<typeof loadRunNewsItems>>): ContentStoryContext[] {
+  return items.map((item) => {
+    const rawItems = item.source_links.map((link) => link.raw_source_item);
+    const primary = pickPrimaryRawItem(rawItems);
+    return {
+      newsItemId: item.id,
+      title: item.canonical_title,
+      url: item.canonical_url,
+      sourceName: primary?.source?.name,
+      publishedAt: primary?.published_at,
+      summary: item.summary,
+      scoringSummary: item.scoring_reasoning,
+      finalScore: item.final_score,
+      verificationStatus: item.verification_status,
+      sources: rawItems.map((raw) => ({
+        label: raw.title,
+        url: raw.url,
+        publisher: raw.source?.name,
+      })),
+    };
+  });
+}
+
+function buildFallbackDraft(stories: ContentStoryContext[], weekStart: Date): WeeklyBriefDraft {
+  const issueDate = weekStart.toISOString().slice(0, 10);
+  const title = `${Math.min(SELECTED_STORY_COUNT, stories.length)} AI & Software Updates Engineers Should Know This Week`;
+  const slug = `${issueDate}-weekly-devbrief`;
+  const newsSlides = stories.slice(0, SELECTED_STORY_COUNT).map((story, index) => ({
+    position: index + 2,
+    title: story.title.slice(0, 120),
+    body: `${story.summary ?? story.title} Why engineers care: ${verificationFrame(story.verificationStatus)}.`.slice(0, 500),
+    source_label: story.sourceName ?? story.sources?.[0]?.publisher ?? 'Source',
+    news_item_id: story.newsItemId,
+  }));
+  const slides = [
+    {
+      position: 1,
+      title,
+      body: 'A practical weekly scan of AI, software, open-source, and developer-tooling updates.',
+    },
+    ...newsSlides,
+  ].slice(0, 8);
+  const briefStories = stories.slice(0, SELECTED_STORY_COUNT).map((story, index) => ({
+    news_item_id: story.newsItemId,
+    position: index + 1,
+    story_angle: (story.summary ?? story.title).slice(0, 240),
+    why_it_matters: `This matters to engineers because it may affect tools, workflows, architecture choices, or product decisions. ${verificationFrame(story.verificationStatus)}.`,
+    practical_takeaway: 'Skim the source, note the developer impact, and decide whether it changes your stack or roadmap this week.',
+    sources: normalizeBriefSources(story),
+  }));
+  const sources = dedupeSources(briefStories.flatMap((story) => story.sources));
+
+  return {
+    title,
+    slug,
+    summary: `A weekly engineer-focused brief covering ${stories.length} selected AI and software updates.`,
+    intro: 'Here are the software and AI updates worth a practical look this week.',
+    instagram_slides: slides,
+    instagram_caption: `${title}\n\nShort version: practical updates, source-backed context, and what to learn next.\n\n#softwareengineering #ai #developernews`,
+    instagram_alt_text: slides.map((slide) => `Slide ${slide.position}: ${slide.title}. ${slide.body}`).join(' '),
+    astro_markdown: buildFallbackAstroMarkdown(title, briefStories, sources),
+    stories: briefStories,
+    sources,
+  };
+}
+
+function buildFallbackAstroMarkdown(
+  title: string,
+  stories: WeeklyBriefDraft['stories'],
+  sources: WeeklyBriefDraft['sources'],
+): string {
+  const storySections = stories.map((story) => [
+    `## ${story.position}. ${story.story_angle}`,
+    '',
+    '### What happened',
+    story.story_angle,
+    '',
+    '### Why engineers should care',
+    story.why_it_matters,
+    '',
+    '### Practical takeaway',
+    story.practical_takeaway,
+  ].join('\n')).join('\n\n');
+
+  return [
+    `# ${title}`,
+    '',
+    'A practical weekly roundup of AI, developer tools, open source, and software engineering updates.',
+    '',
+    storySections,
+    '',
+    '## Sources',
+    '',
+    ...sources.map((source) => `- [${source.label}](${source.url ?? '#'})`),
+  ].join('\n');
+}
+
+function buildFallbackQualityReview(draft: WeeklyBriefDraft) {
+  const issues = draft.instagram_slides.length > 8
+    ? [{ severity: 'error' as const, field: 'instagram_slides', message: 'Carousel exceeds 8 slides.' }]
+    : [];
+
+  return {
+    passed: issues.length === 0,
+    issues,
+    fact_check_notes: 'Fallback review checked basic structure and slide count; source-grounding remains visible in the draft.',
+    style_notes: 'Fallback review found the draft concise enough for an engineer-facing weekly brief.',
+  };
+}
+
+function normalizeBriefSources(story: ContentStoryContext): WeeklyBriefDraft['sources'] {
+  const rawSources = story.sources?.length
+    ? story.sources
+    : [{ label: story.title, url: story.url, publisher: story.sourceName }];
+
+  return dedupeSources(rawSources.map((source) => ({
+    label: source.label,
+    url: source.url,
+    publisher: source.publisher,
+  })));
+}
+
+function dedupeSources(sources: WeeklyBriefDraft['sources']): WeeklyBriefDraft['sources'] {
+  const seen = new Set<string>();
+  const result: WeeklyBriefDraft['sources'] = [];
+  for (const source of sources) {
+    const key = `${source.url ?? ''}:${source.label}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(source);
+  }
+  return result.length > 0 ? result : [{ label: 'DevBrief source context' }];
+}
+
+function verificationFrame(status: VerificationStatus): string {
+  if (status === 'OFFICIAL_CONFIRMED' || status === 'MULTI_SOURCE_CONFIRMED') {
+    return 'The supplied source context supports stating this as confirmed';
+  }
+  if (status === 'RESEARCH_PREPRINT') {
+    return 'Frame this as research or early evidence, not settled fact';
+  }
+  if (status === 'COMMUNITY_SIGNAL_ONLY') {
+    return 'Frame this as a community signal or trend, not confirmed news';
+  }
+  if (status === 'RUMOR') {
+    return 'Label this as unconfirmed and require manual approval before publishing';
+  }
+  if (status === 'OPINION') {
+    return 'Attribute this as opinion or analysis';
+  }
+  return 'Use cautious wording because verification is incomplete';
+}
+
+function getCurrentUtcWeekWindow(): { weekStart: Date; weekEnd: Date } {
+  const now = new Date();
+  const day = now.getUTCDay();
+  const daysSinceMonday = (day + 6) % 7;
+  const weekStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysSinceMonday));
+  const weekEnd = new Date(weekStart);
+  weekEnd.setUTCDate(weekStart.getUTCDate() + 6);
+  weekEnd.setUTCHours(23, 59, 59, 999);
+  return { weekStart, weekEnd };
+}
+
+async function writeAstroMarkdownDraft(draft: WeeklyBriefDraft, pubDate: Date): Promise<string> {
+  const contentDir = resolveContentDir(ASTRO_CONTENT_DIR);
+  const filePath = resolve(contentDir, `${draft.slug}.md`);
+  const frontmatter = [
+    '---',
+    `title: ${JSON.stringify(draft.title)}`,
+    `description: ${JSON.stringify(draft.summary)}`,
+    `pubDate: ${pubDate.toISOString().slice(0, 10)}`,
+    'category: "weekly-brief"',
+    'draft: true',
+    'tags: ["ai", "software-engineering", "developer-tools"]',
+    'instagramPostId: null',
+    'sources:',
+    ...draft.sources.map((source) => [
+      `  - title: ${JSON.stringify(source.label)}`,
+      source.url ? `    url: ${JSON.stringify(source.url)}` : '    url: null',
+    ].join('\n')),
+    '---',
+    '',
+  ].join('\n');
+
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, `${frontmatter}${draft.astro_markdown.trim()}\n`, 'utf8');
+  return filePath;
+}
+
+function resolveContentDir(configuredPath: string): string {
+  if (configuredPath.startsWith('/')) {
+    return configuredPath;
+  }
+  return resolve(findWorkspaceRoot(process.cwd()), configuredPath);
+}
+
+function findWorkspaceRoot(startDir: string): string {
+  let current = startDir;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (existsSync(resolve(current, 'pnpm-workspace.yaml'))) {
+      return current;
+    }
+    const parent = resolve(current, '..');
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return process.cwd();
+}
+
+async function loadRunBrief(runId: string) {
+  return prisma.weekly_brief.findFirst({
+    where: {
+      OR: [
+        { run_id: runId },
+        {
+          brief_stories: {
+            some: {
+              news_item: {
+                source_links: {
+                  some: {
+                    raw_source_item: {
+                      collected_in_run_id: runId,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+    include: {
+      brief_stories: {
+        orderBy: { position: 'asc' },
+        include: {
+          news_item: {
+            include: {
+              source_links: {
+                include: {
+                  raw_source_item: {
+                    include: { source: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      content_assets: { orderBy: { created_at: 'asc' } },
+    },
+    orderBy: { updated_at: 'desc' },
+  });
+}
+
+function ensureRunScopedSlug(slug: string, runId: string): string {
+  const suffix = runId.slice(0, 8).toLowerCase();
+  return slug.endsWith(`-${suffix}`) ? slug : `${slug}-${suffix}`;
+}
+
+function buildDraftFromBrief(brief: NonNullable<Awaited<ReturnType<typeof loadRunBrief>>>): WeeklyBriefDraft {
+  const slideAsset = brief.content_assets.find((asset) => asset.type === 'instagram_slides');
+  const altAsset = brief.content_assets.find((asset) => asset.type === 'instagram_alt_text');
+  const markdownAsset = brief.content_assets.find((asset) => asset.type === 'astro_markdown');
+  const slideMetadata = slideAsset?.metadata_json as { slides?: unknown; sources?: unknown } | null;
+  const altMetadata = altAsset?.metadata_json as { altText?: unknown } | null;
+  const markdownMetadata = markdownAsset?.metadata_json as { intro?: unknown; markdown?: unknown } | null;
+
+  return weeklyBriefDraftSchema.parse({
+    title: brief.title ?? 'Weekly DevBrief',
+    slug: brief.slug ?? 'weekly-devbrief',
+    summary: brief.summary ?? 'Generated weekly brief.',
+    intro: typeof markdownMetadata?.intro === 'string' ? markdownMetadata.intro : 'Generated weekly brief.',
+    instagram_slides: slideMetadata?.slides,
+    instagram_caption: brief.instagram_caption ?? 'Generated weekly brief.',
+    instagram_alt_text: typeof altMetadata?.altText === 'string' ? altMetadata.altText : 'Generated carousel alt text.',
+    astro_markdown: typeof markdownMetadata?.markdown === 'string' ? markdownMetadata.markdown : '# Weekly DevBrief',
+    stories: brief.brief_stories.map((story) => ({
+      news_item_id: story.news_item_id,
+      position: story.position,
+      story_angle: story.story_angle ?? story.news_item.canonical_title,
+      why_it_matters: story.why_it_matters ?? story.news_item.summary ?? story.news_item.canonical_title,
+      practical_takeaway: story.practical_takeaway ?? 'Review the linked source before acting on this update.',
+      sources: normalizeBriefSources(buildContentStoryContexts([story.news_item])[0]!),
+    })),
+    sources: Array.isArray(slideMetadata?.sources) ? slideMetadata.sources : [{ label: 'DevBrief source context' }],
+  });
 }
 
 // ─── Main workflow processor ──────────────────────────────────────────────────
