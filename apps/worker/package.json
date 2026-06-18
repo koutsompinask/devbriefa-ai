@@ -14,6 +14,7 @@
     "@devbrief/config": "workspace:*",
     "@devbrief/core": "workspace:*",
     "@devbrief/db": "workspace:*",
+    "@devbrief/llm": "workspace:*",
     "@devbrief/sources": "workspace:*"
   },
   "devDependencies": {

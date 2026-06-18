@@ -36,6 +36,33 @@ interface CollectedItem {
   source: { id: string; name: string } | null;
 }
 
+interface NewsItemSourceLink {
+  raw_source_item: {
+    id: string;
+    title: string;
+    url: string;
+    source: { id: string; name: string; trust_level: string } | null;
+  };
+}
+
+interface ScoredNewsItem {
+  id: string;
+  canonical_title: string;
+  canonical_url: string;
+  summary: string | null;
+  category: string | null;
+  final_score: number | null;
+  developer_relevance_score: number | null;
+  importance_score: number | null;
+  confidence_score: number | null;
+  content_potential_score: number | null;
+  public_interest_score: number | null;
+  novelty_score: number | null;
+  verification_status: string;
+  scoring_reasoning: string | null;
+  source_links: NewsItemSourceLink[];
+}
+
 interface CollectingTotals {
   sources: number;
   ok: number;
@@ -79,6 +106,7 @@ export default function RunDetailPage() {
 
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [items, setItems] = useState<CollectedItem[]>([]);
+  const [newsItems, setNewsItems] = useState<ScoredNewsItem[]>([]);
   const [itemPagination, setItemPagination] = useState<PaginationMeta>({
     page: 1,
     pageSize: 25,
@@ -87,8 +115,10 @@ export default function RunDetailPage() {
   });
   const [loading, setLoading] = useState(true);
   const [itemsLoading, setItemsLoading] = useState(true);
+  const [newsItemsLoading, setNewsItemsLoading] = useState(true);
   const [runRefreshing, setRunRefreshing] = useState(false);
   const [itemsRefreshing, setItemsRefreshing] = useState(false);
+  const [newsItemsRefreshing, setNewsItemsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isTerminal = run ? TERMINAL_STATES.has(run.status) : false;
@@ -127,6 +157,20 @@ export default function RunDetailPage() {
     }
   }, [id, itemPagination.page, itemPagination.pageSize]);
 
+  const fetchNewsItems = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/runs/${id}/news-items`);
+      if (!res.ok) return;
+      const data = (await res.json()) as ScoredNewsItem[];
+      setNewsItems(data);
+    } catch {
+      // ignore scored item fetch errors
+    } finally {
+      setNewsItemsLoading(false);
+      setNewsItemsRefreshing(false);
+    }
+  }, [id]);
+
   useEffect(() => {
     void fetchRun();
   }, [fetchRun]);
@@ -134,6 +178,10 @@ export default function RunDetailPage() {
   useEffect(() => {
     void fetchItems();
   }, [fetchItems]);
+
+  useEffect(() => {
+    void fetchNewsItems();
+  }, [fetchNewsItems]);
 
   function refreshRun() {
     setRunRefreshing(true);
@@ -143,6 +191,11 @@ export default function RunDetailPage() {
   function refreshItems() {
     setItemsRefreshing(true);
     void fetchItems();
+  }
+
+  function refreshNewsItems() {
+    setNewsItemsRefreshing(true);
+    void fetchNewsItems();
   }
 
   function goToItemsPage(page: number) {
@@ -270,6 +323,91 @@ export default function RunDetailPage() {
           </table>
         </div>
       )}
+
+      {/* Scored stories panel */}
+      <div className="card mb-4">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <h3 className="h5 mb-0">Scored Stories</h3>
+          <div className="d-flex align-items-center gap-2">
+            <span className="text-muted small">
+              {newsItems.length > 0 ? `${Math.min(newsItems.length, 5)} selected` : 'Phase 3 output'}
+            </span>
+            <button
+              className="btn btn-sm btn-outline-secondary"
+              onClick={refreshNewsItems}
+              disabled={newsItemsRefreshing || newsItemsLoading}
+            >
+              {newsItemsRefreshing ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+        <div className="card-body p-0">
+          {newsItems.length === 0 ? (
+            <div className="p-3 text-muted">
+              {newsItemsLoading
+                ? 'Loading scored stories...'
+                : isTerminal
+                ? 'No scored stories for this run.'
+                : 'Scoring stories...'}
+            </div>
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm mb-0 align-middle">
+                <thead className="table-light">
+                  <tr>
+                    <th style={{ width: '70px' }}>Score</th>
+                    <th>Story</th>
+                    <th style={{ width: '170px' }}>Verification</th>
+                    <th style={{ width: '120px' }}>Sources</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {newsItems.slice(0, 5).map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <span className="badge bg-dark">
+                          {item.final_score?.toFixed(1) ?? '—'}
+                        </span>
+                      </td>
+                      <td>
+                        <a
+                          href={item.canonical_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="fw-semibold text-decoration-none"
+                        >
+                          {item.canonical_title}
+                        </a>
+                        <div className="small text-muted">
+                          {item.category ?? 'uncategorized'}
+                          {item.summary ? ` · ${item.summary}` : ''}
+                        </div>
+                        {item.scoring_reasoning && (
+                          <div className="small mt-1">{item.scoring_reasoning}</div>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`badge bg-${statusBadgeClass(item.verification_status)}`}>
+                          {item.verification_status}
+                        </span>
+                      </td>
+                      <td className="small text-muted">
+                        {Array.from(
+                          new Set(
+                            item.source_links
+                              .map((link) => link.raw_source_item.source?.name)
+                              .filter(Boolean),
+                          ),
+                        ).join(', ') || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Collected items panel */}
       <div className="card">

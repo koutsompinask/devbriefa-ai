@@ -27,6 +27,7 @@ export type {
   workflow_step,
   source,
   raw_source_item,
+  news_item_source,
   news_item,
   weekly_brief,
   brief_story,

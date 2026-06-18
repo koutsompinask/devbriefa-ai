@@ -93,6 +93,7 @@ model raw_source_item {
 
   source           source        @relation(fields: [source_id], references: [id])
   collected_in_run workflow_run? @relation(fields: [collected_in_run_id], references: [id])
+  news_item_links news_item_source[]
 
   @@unique([source_id, content_hash])
   @@index([source_id])
@@ -113,12 +114,32 @@ model news_item {
   novelty_score            Float?
   confidence_score         Float?
   content_potential_score  Float?
+  final_score              Float?
+  scoring_reasoning        String?
   verification_status      VerificationStatus @default(UNKNOWN)
   status                   ContentStatus      @default(DRAFT_GENERATED)
   created_at               DateTime           @default(now())
   updated_at               DateTime           @updatedAt
 
   brief_stories brief_story[]
+  source_links  news_item_source[]
+
+  @@index([final_score])
+  @@index([verification_status])
+  @@index([status])
+}
+
+model news_item_source {
+  id                 String   @id @default(cuid())
+  news_item_id       String
+  raw_source_item_id String
+  created_at         DateTime @default(now())
+
+  news_item       news_item       @relation(fields: [news_item_id], references: [id])
+  raw_source_item raw_source_item @relation(fields: [raw_source_item_id], references: [id])
+
+  @@unique([raw_source_item_id])
+  @@index([news_item_id])
 }
 
 model weekly_brief {

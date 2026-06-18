@@ -125,6 +125,33 @@ app.get<{ Params: { id: string }; Querystring: PaginationQuery }>(
   },
 );
 
+// GET /api/runs/:id/news-items — ranked/scored news items sourced from this run
+app.get<{ Params: { id: string } }>('/api/runs/:id/news-items', async (req, reply) => {
+  const rows = await prisma.news_item.findMany({
+    where: {
+      source_links: {
+        some: {
+          raw_source_item: {
+            collected_in_run_id: req.params.id,
+          },
+        },
+      },
+    },
+    include: {
+      source_links: {
+        include: {
+          raw_source_item: {
+            include: { source: { select: { id: true, name: true, trust_level: true } } },
+          },
+        },
+      },
+    },
+    orderBy: [{ final_score: 'desc' }, { created_at: 'desc' }],
+  });
+
+  return reply.send(rows);
+});
+
 // GET /api/sources — list all sources
 app.get('/api/sources', async (_req, reply) => {
   const sources = await prisma.source.findMany({ orderBy: { name: 'asc' } });
