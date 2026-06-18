@@ -3,6 +3,36 @@
 Status legend: `doing` · `done` · `blocked`. Newest first. Convert relative dates to absolute.
 
 ## 2026-06-18
+- **done** — Agent delegation guidance update: captured the Phase 3 subagent lesson in
+  `AGENTS.md` and `CLAUDE.md`; replaced the too-broad `.claude/agents/plan-implementer.md`
+  with a narrow implementation-worker config; added generic `.agents/phase-implementor.md`.
+  Plan: `plans/agent-delegation-guidance.md`. Verification: reviewed stale wording with `rg`
+  and checked `git diff --stat`.
+- **done** — Phase 3 (LLM adapters and scoring): all acceptance criteria passed.
+  Plan: `plans/phase-3-llm-scoring.md`.
+  - **Model-split note:** initial worker delegation was too broad and included validation/review-shaped
+    work; stopped it and finished integration/review locally. Future worker tasks should be narrow,
+    mechanical, and file-owned; validation remains with the main agent.
+  - **LLM package:** added `@devbrief/llm` with provider interface (`generateText`, `generateJson<T>`,
+    `embed`), Gemini/OpenAI/Anthropic adapters, deterministic fallback provider for no-key local runs,
+    JSON parsing/hash helpers, provider factory, and `llm_call` logging wrapper.
+  - **Core scoring:** added scoring schemas/prompts/utilities in `@devbrief/core`, including the locked
+    plan §8 weighted final score and plan §9 verification statuses/rules.
+  - **Schema:** migration `20260618143000_phase3_llm_scoring` adds `news_item.final_score`,
+    `news_item.scoring_reasoning`, indexes, and `news_item_source` provenance links from raw items to
+    deduped stories.
+  - **Worker:** implemented `DEDUPLICATING`, `RANKING`, and `VERIFYING`; scoring is capped to the best
+    60 candidates before LLM calls and selects up to 5 top stories. Later content/rendering steps remain
+    Phase 4+ placeholders. Also made shutdown idempotent after smoke-test SIGINT surfaced a duplicate
+    shutdown Redis-close error.
+  - **API/dashboard:** added `GET /api/runs/:id/news-items`; run detail now shows scored stories with
+    score, verification status, reasoning, and source labels.
+  - **Verification:** `pnpm install`, `pnpm db:generate`, migration applied, `pnpm db:seed` → 16 sources,
+    `pnpm -r run typecheck` clean (8/8), `pnpm --filter @devbrief/web-dashboard run build` succeeded.
+    Smoke run `cmqjeisoe0000wbmjdlz8iy57` reached `READY_FOR_REVIEW` with 7 succeeded steps using the
+    fallback LLM provider: inserted 4 new raw items, created 4 news items, 4 provenance links, 8 `llm_call`
+    rows, scored 4 candidates, and verified all 4 as `COMMUNITY_SIGNAL_ONLY`. Existing Phase 2 duplicate
+    data meant only 4 fresh items were inserted in this run; the Phase 3 path was still exercised.
 - **done** — Phase 2 dashboard follow-up: removed polling from runs/run-items, added server-backed
   pagination and manual refresh controls. Plan: `plans/phase-2-dashboard-pagination-refresh.md`.
   Verification: `pnpm --filter @devbrief/api-server run typecheck`,

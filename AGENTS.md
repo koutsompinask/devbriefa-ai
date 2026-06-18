@@ -5,12 +5,12 @@ code in this repository.
 
 ## Project state
 
-This repo is **pre-implementation**. The only content today is the authoritative spec
-[`devbrief_ai_final_plan.md`](./devbrief_ai_final_plan.md) — read it before doing
-architecture or scoping work; it contains the locked decisions, data model, API surface,
-and the 7 development phases. Nothing in `apps/` or `packages/` is scaffolded yet, so the
-commands below describe the *intended* toolchain, not verified ones — update this section
-with real, tested commands as soon as each part is scaffolded.
+This repo is implemented through **Phase 3 — LLM adapters and scoring**. The authoritative
+product spec remains [`devbrief_ai_final_plan.md`](./devbrief_ai_final_plan.md) — read it
+before architecture or scoping work because it contains the locked decisions, data model,
+API surface, and 7 development phases. The current implementation also has phase-specific
+plans under `plans/` and a dated execution record in `TASKLOG.md`; read those before
+continuing a phase or starting the next one.
 
 **DevBrief AI** is a weekly autonomous news pipeline for engineers: collect software/AI
 news from a curated source registry → dedup → score/rank/verify with LLMs → generate an
@@ -24,18 +24,26 @@ These are explicit requirements from the repo owner, not suggestions:
 
 - **Plan, then implement, with a model split.** For any non-trivial task, first produce a
   written plan as a markdown file under `plans/` (this is *your* planning step, done with a
-  strong reasoning model). Then hand straightforward code-writing to a lighter/cheaper
-  subagent or worker agent when available. Reserve high-reasoning effort for architecture,
-  the scoring/ranking/verification logic, tricky integration glue, and review.
+  strong reasoning model). Then hand only narrow, straightforward implementation tasks to a
+  lighter/cheaper subagent or worker agent when available. Reserve high-reasoning effort for
+  architecture, the scoring/ranking/verification logic, tricky integration glue, validation,
+  review, and deciding whether the task is actually done.
+- **Delegate mechanically, not judgment-heavy work.** A worker/subagent should receive a
+  bounded write scope (specific files or directories), a concrete implementation checklist,
+  and a clear instruction not to redesign, validate the whole system, update final task
+  status, or run broad acceptance tests unless explicitly asked. The main agent owns:
+  integration decisions, cross-file consistency, migrations, smoke tests, command output
+  interpretation, `TASKLOG.md` final status, and the final report. If a worker needs to make
+  product/architecture choices, the delegation was too broad; stop and narrow it.
 - **Keep a task log.** Maintain `TASKLOG.md` at the repo root with status entries
   (`doing` / `done` / `blocked`, dated). Update it as you start and finish units of work so
   state survives across sessions.
 - **Improve the repo's own tooling as you go.** If a spawned subagent does notably good work
   for a recurring kind of task, persist it as a reusable subagent under `.agents/` when that
-  location is writable and supported by the current tooling. If you find yourself repeating
-  a multi-step procedure, capture it as a repo skill under `.codex/skills/` or the generic
-  skills location supported by the current agent runtime. Treat this as part of the job, not
-  an afterthought.
+  location is writable and supported by the current tooling, and mirror to tool-specific
+  locations such as `.claude/agents/` when useful. If you find yourself repeating a multi-step
+  procedure, capture it as a repo skill under `.codex/skills/` or the generic skills location
+  supported by the current agent runtime. Treat this as part of the job, not an afterthought.
 
 > Note: the plan also describes a *product-level* LLM model tier (cheap/fast vs. reasoning
 > vs. writing vs. embedding) used **inside the pipeline** for the news product. That is a
@@ -95,7 +103,7 @@ Key principles that aren't obvious from any single file:
 - The full data model (10 tables incl. `llm_call` cost/token logging and `publishing_record`)
   and REST API surface are in plan §13–14.
 
-## Planned commands (intended toolchain — verify/replace once scaffolded)
+## Verified commands
 
 ```bash
 # Local infra (Postgres + Redis)
@@ -103,12 +111,15 @@ docker compose up -d
 
 # Monorepo (pnpm workspaces)
 pnpm install
-pnpm -r build                      # build all packages/apps
-pnpm --filter <app> dev            # run a single app, e.g. --filter web-dashboard
+pnpm -r run typecheck
+pnpm --filter @devbrief/web-dashboard run build
+pnpm --filter <app-or-package> run dev
 
 # Database (Prisma lives in packages/db)
-pnpm --filter db prisma migrate dev
-pnpm --filter db prisma studio     # inspect data locally
+pnpm db:generate
+pnpm db:seed
+pnpm --filter @devbrief/db exec dotenv -e ../../.env -- prisma migrate dev --name <migration_name> --schema=./prisma/schema.prisma
+pnpm db:studio
 ```
 
 `.env` is driven by `.env.example` (see plan §16): `DATABASE_URL`, `REDIS_URL`,
